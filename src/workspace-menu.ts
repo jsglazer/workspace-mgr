@@ -171,6 +171,7 @@ export function buildWorkspaceMenu(plugin: WorkspaceMenuPlugin): Menu {
         add(L.contextRenameSession, 'pencil', () => actions.onRename());
         add(L.contextDuplicateSession, 'copy', () => actions.onDuplicate());
         add(L.contextVersionHistory, 'history', () => actions.onVersionHistory());
+        add(L.contextExportWorkspace, 'download', () => actions.onExport());
         if (actions.onPinWindowSize) add(L.contextPinWindowSize, PINNED_WINDOW_ICON, () => actions.onPinWindowSize!());
         if (actions.onClearWindowSize) add(L.contextClearWindowSize, 'x-square', () => actions.onClearWindowSize!());
         const groups = plugin.isGroupFeatureEnabled() ? plugin.getOrderedGroups() : [];

@@ -1,12 +1,12 @@
 import { describe, test, expect } from 'vitest';
-import { SessionService } from '../src/core/session-service';
 import type { AppLike } from '../src/core/host';
 import type { Layout, Session, SessionData } from '../src/core/types';
+import { makeSessionService } from './helpers/services';
 
 // Ported from reference tests/regression.test.js. Exercises the composed session
 // core end-to-end (switching, saving, deleting, relative switching, startup).
 function createService(initialData: Partial<SessionData> = {}) {
-    const svc = new SessionService();
+    const svc = makeSessionService();
     svc.data = Object.assign(
         {
             activeSessionId: null,

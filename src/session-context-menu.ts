@@ -33,6 +33,7 @@ export interface SessionContextMenuOptions {
     onRemoveFromGroup?: () => unknown;
     onMoveToGroup?: (groupId: string) => unknown;
     onVersionHistory?: () => unknown;
+    onExport?: () => unknown;
     /** Present only where the window size can be pinned (desktop). */
     onPinWindowSize?: () => unknown;
     /** Present only when the session has a pinned window size. */
@@ -55,6 +56,7 @@ export function openSessionContextMenu(options: SessionContextMenuOptions): void
     item(L.contextDuplicateSession, 'copy', options.onDuplicate);
     item(L.contextRenameSession, 'pencil', options.onRename);
     item(L.contextVersionHistory, 'history', options.onVersionHistory);
+    item(L.contextExportWorkspace, 'download', options.onExport);
     item(L.contextPinWindowSize, 'app-window', options.onPinWindowSize);
     item(L.contextClearWindowSize, 'x-square', options.onClearWindowSize);
 

@@ -1,7 +1,6 @@
 import { describe, test, expect, beforeAll } from 'vitest';
 import * as i18n from '../src/i18n';
-import { PersistenceService } from '../src/core/persistence-service';
-import { SessionService } from '../src/core/session-service';
+import type { PersistenceService } from '../src/core/persistence-service';
 import {
     buildSyncedSessionPayload,
     mergeSessionTombstones,
@@ -10,6 +9,7 @@ import {
 } from '../src/core/sync';
 import type { AppLike, FsAdapterLike } from '../src/core/host';
 import type { Layout, Session, SessionData } from '../src/core/types';
+import { makeSessionService, makePersistenceService } from './helpers/services';
 
 // Update011: a deleted session kept coming back because the other device's
 // data.json still held it and the merge re-added anything "remote has, we
@@ -25,7 +25,7 @@ function session(id: string, name: string, modified: number): Session {
 }
 
 function makePersistence(files: Record<string, string> = {}) {
-    const svc = new PersistenceService();
+    const svc = makePersistenceService();
     svc.manifest = { id: 'workspace-mgr', dir: DIR };
     const written: Record<string, string> = { ...files };
     const adapter: FsAdapterLike = {
@@ -78,7 +78,7 @@ describe('tombstone helpers', () => {
 
 describe('deleteSession records a tombstone', () => {
     test('the deleted id is tombstoned at deletion time', async () => {
-        const svc = new SessionService();
+        const svc = makeSessionService();
         svc.data = {
             activeSessionId: 'a',
             sessionOrder: ['a', 'b'],
@@ -181,7 +181,7 @@ describe('a deleted session stays deleted across Sync', () => {
 
 describe('save current layout to another session activates it', () => {
     function makeSessions() {
-        const svc = new SessionService();
+        const svc = makeSessionService();
         svc.data = {
             activeSessionId: 'a',
             sessionOrder: ['a', 'b'],

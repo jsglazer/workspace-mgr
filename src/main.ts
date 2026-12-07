@@ -1,13 +1,13 @@
 // Plugin shell for workspace-mgr. This is the only layer that touches Obsidian
 // directly: it composes the pure core services (SessionService, PersistenceService,
 // FrontmatterController), the LayoutAdapter (isolating workspace layout internals),
-// the status bar, commands, and the settings tab, then wires the core's collaborator
-// seams to real Obsidian behavior. No prototype patching — strict composition.
-import { Menu, Notice, Platform, Plugin } from 'obsidian';
+// the status bar, commands, and the settings tab, then injects real Obsidian behavior
+// into the core's required dependencies. No prototype patching — strict composition.
+import { Menu, Notice, Platform, Plugin, type EventRef } from 'obsidian';
 import * as i18n from './i18n';
-import { SessionService } from './core/session-service';
-import { PersistenceService } from './core/persistence-service';
-import { FrontmatterController } from './frontmatter';
+import { NO_SWITCH_OVERLAY, SessionService, type SessionServiceDeps } from './core/session-service';
+import { PersistenceService, type PersistenceDeps } from './core/persistence-service';
+import { FrontmatterController, type FrontmatterDeps } from './frontmatter';
 import {
     statusNameColorValue,
     STATUS_NAME_COLOR_VAR,
@@ -18,6 +18,7 @@ import {
 import { createLayoutAdapter, type LayoutAdapter } from './adapter/layout-adapter';
 import { createMenuBarAdapter, type MenuBarAdapter } from './adapter/menubar-adapter';
 import { createWindowAdapter, type WindowAdapter } from './adapter/window-adapter';
+import { pickImportFile, saveExportFile } from './adapter/file-adapter';
 import { createRibbonAdapter } from './adapter/ribbon-adapter';
 import { RibbonLockController } from './ribbon-lock-controller';
 import { renderStatusBar } from './session-statusbar';
@@ -27,6 +28,9 @@ import { RenameModal, UnsavedSwitchModal, ConfirmModal, SessionManagerModal } fr
 import { renameSessionWithPrompt, deleteSessionWithPrompt } from './session-list-actions';
 import { addGroupedSessionItems, openWorkspaceMenu } from './workspace-menu';
 import type { Group, Layout, Session, SessionData } from './core/types';
+
+/** Layout events come in bursts; the status bar re-renders at most this often. */
+const STATUS_BAR_UPDATE_DELAY_MS = 100;
 
 export default class WorkspaceMgrPlugin extends Plugin implements SettingsHost {
     data!: SessionData;
@@ -40,6 +44,8 @@ export default class WorkspaceMgrPlugin extends Plugin implements SettingsHost {
     /** Applies the ribbon lock; null on phones or if the ribbon internals are missing. */
     ribbonLockCtl: RibbonLockController | null = null;
     private menuBarRecheckTimers: number[] = [];
+    private statusBarTimer: number | null = null;
+    private unloaded = false;
     statusBarEl?: HTMLElement;
 
     // Status-bar scroll state (consumed by statusbar-controller).
@@ -53,9 +59,9 @@ export default class WorkspaceMgrPlugin extends Plugin implements SettingsHost {
 
     async onload(): Promise<void> {
         this.layoutAdapter = createLayoutAdapter(this.app);
-        this.session = new SessionService();
-        this.persistence = new PersistenceService();
-        this.frontmatterCtl = new FrontmatterController();
+        this.session = new SessionService(this.sessionDeps());
+        this.persistence = new PersistenceService(this.persistenceDeps());
+        this.frontmatterCtl = new FrontmatterController(this.frontmatterDeps());
 
         this.persistence.app = this.app as never;
         this.persistence.manifest = { id: this.manifest.id, dir: this.manifest.dir || '' };
@@ -86,7 +92,6 @@ export default class WorkspaceMgrPlugin extends Plugin implements SettingsHost {
             }
         }
 
-        this.wireServices();
         i18n.resolveLocale((this.data.language as string) || 'auto');
 
         setupStatusBar(this as never);
@@ -106,13 +111,19 @@ export default class WorkspaceMgrPlugin extends Plugin implements SettingsHost {
             this.app.workspace.on('layout-change', () => {
                 this.session.noteStartupLayoutChange();
                 this.ribbonLockCtl?.noteLayoutChange();
-                this.updateStatusBar();
+                this.scheduleStatusBarUpdate();
             }),
         );
         this.registerEvent(
             this.app.workspace.on('active-leaf-change', () => {
                 if (this.isSwitchingSession) return;
-                setTimeout(() => this.updateStatusBar(), 0);
+                this.scheduleStatusBarUpdate();
+            }),
+        );
+        // Let queued writes finish when Obsidian quits.
+        this.registerEvent(
+            this.app.workspace.on('quit', (tasks) => {
+                tasks.addPromise(this.persistence.flushPendingPersistence());
             }),
         );
         // Obsidian's own main process re-applies a per-window native application menu on every
@@ -132,7 +143,6 @@ export default class WorkspaceMgrPlugin extends Plugin implements SettingsHost {
 
         this.session.syncSessionCommands();
         this.registerCommands();
-        this.frontmatterCtl.registerFrontmatterListeners();
 
         this.addRibbonIcon('panels-top-left', i18n.L.ribbonTooltip, (evt) => {
             openWorkspaceMenu(this as never, evt);
@@ -142,7 +152,10 @@ export default class WorkspaceMgrPlugin extends Plugin implements SettingsHost {
 
         this.session.startStartupSettleWindow();
         this.app.workspace.onLayoutReady(() => {
+            if (this.unloaded) return;
             this.session.ensureDefaultSession();
+            // Only now are the restored tabs known, so they don't count as opened notes.
+            this.frontmatterCtl.registerFrontmatterListeners();
             this.ribbonLockCtl?.start();
             void this.session.scheduleStartupFlush();
             if (this.session.isVersionHistoryEnabled()) this.session.startHistorySnapshotTimer();
@@ -166,10 +179,14 @@ export default class WorkspaceMgrPlugin extends Plugin implements SettingsHost {
     }
 
     onunload(): void {
-        this.session.stopHistorySnapshotTimer();
-        this.persistence.clearSessionStorageSyncTimers();
-        this.session.clearSessionSwitchNotice();
+        this.unloaded = true;
+        // Undefined when the plugin is disabled before onload got that far.
+        this.session?.dispose();
+        // Obsidian does not wait for this; queued writes finish on their own.
+        void this.persistence?.flushPendingPersistence();
         this.ribbonLockCtl?.stop();
+        if (this.statusBarTimer !== null) window.clearTimeout(this.statusBarTimer);
+        this.statusBarTimer = null;
         for (const timer of this.menuBarRecheckTimers) window.clearTimeout(timer);
         this.menuBarRecheckTimers = [];
         if (this.menuBarAdapter) {
@@ -179,59 +196,85 @@ export default class WorkspaceMgrPlugin extends Plugin implements SettingsHost {
     }
 
     // ------------------------------------------------------------------
-    // Wiring: route core collaborator seams to Obsidian behavior
+    // Wiring: what the core services need from Obsidian and each other
     // ------------------------------------------------------------------
-    private wireServices(): void {
-        const s = this.session;
-        const p = this.persistence;
+    // Each dependency object is checked against a required interface, so a
+    // missing collaborator fails to compile.
+    private sessionDeps(): SessionServiceDeps {
+        return {
+            ...NO_SWITCH_OVERLAY,
+            persistData: () => this.persistence.persistData(),
+            updateStatusBar: () => this.updateStatusBar(),
+            addCommand: (cmd) => this.addCommand(cmd as never),
+            removeCommand: (id) => (this as unknown as { removeCommand(id: string): void }).removeCommand(id),
+            notify: (m) => {
+                new Notice(m);
+            },
+            showTimedNotice: (m, durationMs) => new Notice(m, durationMs),
+            // Confine layout internals to the adapter. While the ribbon is locked,
+            // every layout read (so every save) and every layout load carries the
+            // pinned ribbon instead of whatever snapshot it held.
+            getCurrentWorkspaceLayout: () => this.stampLockedRibbon(this.layoutAdapter.getLayout()),
+            changeWorkspaceLayout: (layout) => this.layoutAdapter.changeLayout(this.stampLockedRibbon(layout as Layout)),
+            onLayoutApplied: () => this.frontmatterCtl.markCurrentFrontmatterFilesLoaded(),
+            restoreWindowBounds: (bounds) => this.windowAdapter?.applyBounds(bounds, this.session.getWindowRestoreMode()),
+            hasBlockingSwitchUi: () => !!document.querySelector('.wsmgr-confirm-buttons'),
+            promptSessionName: ({ onSubmit, ...options }) => new RenameModal(this.app, '', onSubmit, options).open(),
+            openUnsavedSwitchModal: (message, onSave, onDiscard, onCancel) =>
+                new UnsavedSwitchModal(this.app, message, onSave, onDiscard, onCancel).open(),
+        };
+    }
 
-        // SessionService -> persistence / shell
-        s.persistData = () => p.persistData();
-        s.updateStatusBar = () => this.updateStatusBar();
-        s.addCommand = (cmd) => this.addCommand(cmd as never);
-        s.removeCommand = (id) => (this as unknown as { removeCommand(id: string): void }).removeCommand(id);
-        s.notify = (m) => {
-            new Notice(m);
+    private persistenceDeps(): PersistenceDeps {
+        return {
+            syncSessionOrder: () => this.session.syncSessionOrder(),
+            normalizeGroupFeatureState: () => this.session.normalizeGroupFeatureState(),
+            updateStatusBar: () => this.updateStatusBar(),
+            syncSessionCommands: () => this.session.syncSessionCommands(),
+            clearVersionHistoryEntries: () => this.session.clearVersionHistoryEntries(),
+            resetSessionsToDefault: () => this.session.resetSessionsToDefault(),
+            notify: (m) => {
+                new Notice(m);
+            },
+            saveSettings: () => this.saveData(this.persistence.buildDataJsonPayload()),
         };
-        // Confine layout internals to the adapter. While the ribbon is locked,
-        // every layout read (so every save) and every layout load carries the
-        // pinned ribbon instead of whatever snapshot it held.
-        s.getCurrentWorkspaceLayout = () => this.stampLockedRibbon(this.layoutAdapter.getLayout());
-        s.changeWorkspaceLayout = (layout) => this.layoutAdapter.changeLayout(this.stampLockedRibbon(layout as Layout));
-        s.restoreWindowBounds = (bounds) => this.windowAdapter?.applyBounds(bounds, s.getWindowRestoreMode());
-        s.hasBlockingSwitchUi = () => !!document.querySelector('.wsmgr-confirm-buttons');
-        s.promptSessionName = (opts) => {
-            new RenameModal(this.app, '', opts.onSubmit, {
-                title: opts.title,
-                placeholder: opts.placeholder,
-                buttonText: opts.buttonText,
-                skipButtonText: opts.skipButtonText,
-                emptyNotice: opts.emptyNotice,
-                onSkip: opts.onSkip,
-            }).open();
-        };
-        s.openUnsavedSwitchModal = (message, onSave, onDiscard, onCancel) => {
-            new UnsavedSwitchModal(this.app, message, onSave, onDiscard, onCancel).open();
-        };
+    }
 
-        // PersistenceService -> SessionService / shell
-        p.syncSessionOrder = () => s.syncSessionOrder();
-        p.normalizeGroupFeatureState = () => s.normalizeGroupFeatureState();
-        p.updateStatusBar = () => this.updateStatusBar();
-        p.syncSessionCommands = () => s.syncSessionCommands();
-        p.normalizeGroupTabOrder = (order) => s.normalizeGroupTabOrder(order);
-        p.clearVersionHistoryEntries = () => s.clearVersionHistoryEntries();
-        p.resetSessionsToDefault = () => s.resetSessionsToDefault();
-        p.notify = (m) => {
-            new Notice(m);
+    private frontmatterDeps(): FrontmatterDeps {
+        const session = this.session;
+        return {
+            registerEvent: (ref) => this.registerEvent(ref as EventRef),
+            get isSwitchingSession() {
+                return session.isSwitchingSession;
+            },
+            getStartupSettleRemainingMs: () => session.getStartupSettleRemainingMs(),
+            saveCurrentLayoutAsSessionName: (name, options) => session.saveCurrentLayoutAsSessionName(name, options),
+            isGroupFeatureEnabled: () => session.isGroupFeatureEnabled(),
+            setActiveGroup: (groupId) => session.setActiveGroup(groupId),
+            switchSession: (sessionId) => session.switchSession(sessionId),
         };
-        p.saveSettings = () => this.saveData(this.persistence.buildDataJsonPayload());
     }
 
     // ------------------------------------------------------------------
     // Status bar
     // ------------------------------------------------------------------
+    /**
+     * Coalesce the re-renders of a burst of layout events; each one may compare
+     * the whole live layout with the saved one. The menu-bar item is re-asserted
+     * at once, as Obsidian drops it on these same events.
+     */
+    private scheduleStatusBarUpdate(): void {
+        this.refreshMacMenuBar();
+        if (this.statusBarTimer !== null) return;
+        this.statusBarTimer = window.setTimeout(() => {
+            this.statusBarTimer = null;
+            // A switch renders the final state itself.
+            if (!this.isSwitchingSession) this.updateStatusBar();
+        }, STATUS_BAR_UPDATE_DELAY_MS);
+    }
+
     updateStatusBar(): void {
+        if (this.unloaded) return;
         renderStatusBar({
             statusBarEl: this.statusBarEl as never,
             getActiveSession: () => this.session.getActiveSession(),
@@ -335,6 +378,17 @@ export default class WorkspaceMgrPlugin extends Plugin implements SettingsHost {
             name: L.cmdSaveCurrentNoteNameAsSession,
             callback: () => void this.saveCurrentNoteNameAsSession(),
         });
+        this.addCommand({
+            id: 'export-workspace',
+            name: L.cmdExportWorkspace,
+            checkCallback: (checking) => {
+                const session = this.session.getActiveSession();
+                if (!session) return false;
+                if (!checking) void this.exportWorkspace(session.id);
+                return true;
+            },
+        });
+        this.addCommand({ id: 'import-workspace', name: L.cmdImportWorkspace, callback: () => this.importWorkspace() });
         this.addCommand({ id: 'reload-session', name: L.cmdReloadCurrentWithoutSaving, callback: () => void this.session.reloadCurrentSessionWithoutSaving() });
         this.addCommand({ id: 'quick-restore-history', name: L.historyRestore, callback: () => void this.session.quickRestoreLatestHistory() });
         this.addCommand({ id: 'toggle-auto-save', name: L.cmdToggleAutoSave, callback: () => void this.session.toggleAutoSaveOnSwitch({ notify: true }) });
@@ -526,7 +580,7 @@ export default class WorkspaceMgrPlugin extends Plugin implements SettingsHost {
         return this.session.toggleAutoSaveOnSwitch(options);
     }
     setVersionHistoryEnabled(enabled: boolean): Promise<unknown> {
-        return this.session.setVersionHistoryEnabled(enabled);
+        return this.session.setSetting('versionHistoryEnabled', enabled);
     }
     switchRelativeFromStatusBar(offset: number): Promise<boolean> {
         return this.session.switchRelativeFromStatusBar(offset);
@@ -569,6 +623,32 @@ export default class WorkspaceMgrPlugin extends Plugin implements SettingsHost {
         return this.frontmatterCtl.saveCurrentNoteNameAsSession();
     }
 
+    /** Save one workspace (its last saved layout) to a file the user chooses. */
+    async exportWorkspace(sessionId: string): Promise<void> {
+        const name = this.data.sessions[sessionId]?.name || '';
+        const file = this.session.exportSession(sessionId);
+        if (!file) {
+            new Notice(i18n.L.workspaceExportEmpty(name));
+            return;
+        }
+        try {
+            const path = await saveExportFile(this.app, file.fileName, file.content);
+            if (path) new Notice(i18n.L.workspaceExported(name, path));
+        } catch (error) {
+            console.error('[workspace-mgr] export failed', error);
+            new Notice(i18n.L.workspaceExportFailed(name));
+        }
+    }
+
+    /** Add a workspace from an export file the user picks; does not switch to it. */
+    importWorkspace(onImported?: () => void): void {
+        pickImportFile(async (file) => {
+            const name = await this.session.importSession(await file.text());
+            new Notice(name === null ? i18n.L.workspaceImportInvalid(file.name) : i18n.L.workspaceImported(name));
+            if (name !== null) onImported?.();
+        });
+    }
+
     /** Rename the active session via a prompt modal. */
     renameCurrentSession(): void {
         const session = this.session.getActiveSession();
@@ -593,6 +673,7 @@ export default class WorkspaceMgrPlugin extends Plugin implements SettingsHost {
                     placeholder: i18n.L.nameSessionPlaceholder,
                     buttonText: i18n.L.saveInline,
                     emptyNotice: i18n.L.emptyName,
+                    onCancel: () => resolve(false),
                 },
             ).open();
         });

@@ -1,12 +1,12 @@
-import { describe, test, expect, vi } from 'vitest';
-import { PersistenceService } from '../src/core/persistence-service';
+import { describe, test, expect } from 'vitest';
 import type { AppLike, FsAdapterLike } from '../src/core/host';
 import type { SessionData } from '../src/core/types';
+import { makePersistenceService } from './helpers/services';
 
 const DIR = '.obsidian/plugins/workspace-mgr';
 
 function makeService(files: Record<string, string> = {}, readLog?: string[]) {
-    const svc = new PersistenceService();
+    const svc = makePersistenceService();
     svc.manifest = { id: 'workspace-mgr', dir: DIR };
     svc.data = {
         activeSessionId: null,
@@ -60,29 +60,6 @@ describe('persistence: write queue', () => {
         };
         await Promise.all([svc.persistData(), svc.persistData(), svc.persistData()]);
         expect(maxActive).toBe(1);
-    });
-
-    // §4: rapid save invocations within the debounce window collapse to one write.
-    test('debounced requestPersist collapses rapid calls into a single write', () => {
-        vi.useFakeTimers();
-        try {
-            const { svc } = makeService();
-            let persistCalls = 0;
-            svc.persistData = () => {
-                persistCalls += 1;
-                return Promise.resolve(true);
-            };
-            void svc.requestPersist(400);
-            void svc.requestPersist(400);
-            void svc.requestPersist(400);
-            expect(persistCalls).toBe(0);
-            vi.advanceTimersByTime(399);
-            expect(persistCalls).toBe(0);
-            vi.advanceTimersByTime(1);
-            expect(persistCalls).toBe(1);
-        } finally {
-            vi.useRealTimers();
-        }
     });
 });
 

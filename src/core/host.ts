@@ -52,4 +52,6 @@ export interface NamePromptOptions {
     emptyNotice?: string;
     onSubmit: (name: string) => void;
     onSkip?: () => void;
+    /** The prompt was closed without submitting or skipping. */
+    onCancel: () => void;
 }

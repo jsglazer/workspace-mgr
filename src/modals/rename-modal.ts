@@ -8,6 +8,8 @@ export interface RenameModalOptions {
     skipButtonText?: string;
     emptyNotice?: string;
     onSkip?: () => void;
+    /** Called when the modal closes without a name being submitted or skipped. */
+    onCancel?: () => void;
 }
 
 // Ported from the reference plugin's modals/rename-modal.js (wpp- -> wsmgr-).
@@ -17,6 +19,7 @@ export default class RenameModal extends Modal {
     private modalOptions: RenameModalOptions;
     private buttons: HTMLButtonElement[] = [];
     private focusedButtonIndex = -1;
+    private didFinish = false;
     private renameKeyHandler: ((e: KeyboardEvent) => void) | null = null;
 
     constructor(app: App, currentName: string, onRename: (name: string) => void, options?: RenameModalOptions) {
@@ -48,6 +51,7 @@ export default class RenameModal extends Modal {
         if (opts.skipButtonText && opts.onSkip) {
             skipBtn = btns.createEl('button', { text: opts.skipButtonText });
             skipBtn.addEventListener('click', () => {
+                this.didFinish = true;
                 opts.onSkip!();
                 this.close();
             });
@@ -58,6 +62,7 @@ export default class RenameModal extends Modal {
             const newName = input.value.trim();
             if (!newName) {
                 if (opts.onSkip) {
+                    this.didFinish = true;
                     opts.onSkip();
                     this.close();
                     return;
@@ -66,6 +71,7 @@ export default class RenameModal extends Modal {
                 return;
             }
             if (newName === this.currentName) return;
+            this.didFinish = true;
             this.onRename(newName);
             this.close();
         };
@@ -140,5 +146,6 @@ export default class RenameModal extends Modal {
             this.renameKeyHandler = null;
         }
         this.contentEl.empty();
+        if (!this.didFinish) this.modalOptions.onCancel?.();
     }
 }

@@ -540,6 +540,33 @@ var main = {
   ribbonLockRevertedNotice: "Ribbon is locked \u2014 use 'Update locked ribbon from current' to keep changes",
   ribbonLockUnknownNotice: function(names) {
     return "New ribbon icons, not in the locked ribbon, were added at the end: " + names + ". Use 'Update locked ribbon from current' to include them.";
+  },
+  switchInProgress: "A workspace is still loading. Try again in a moment.",
+  layoutLoadFailed: function(n) {
+    return 'Could not load the layout of "' + n + '". The current workspace stays active.';
+  },
+  mirrorWriteFailed: "Workspace Manager could not write its local files, so version history may be lost. See the developer console for details.",
+  backupWriteFailed: "Workspace Manager could not write its hourly backup. See the developer console for details.",
+  cmdExportWorkspace: "Export current workspace to file",
+  cmdImportWorkspace: "Import workspace from file",
+  contextExportWorkspace: "Export workspace to file",
+  settingsTransfer: "Export and import a workspace",
+  settingsTransferDesc: "Save one workspace (its last saved layout and pinned window size) to a file, or add a workspace from such a file. Importing never replaces an existing workspace.",
+  importWorkspaceBtn: "Import",
+  workspaceExported: function(n, path) {
+    return 'Exported "' + n + '" to ' + path;
+  },
+  workspaceExportEmpty: function(n) {
+    return '"' + n + '" has no saved layout to export.';
+  },
+  workspaceExportFailed: function(n) {
+    return 'Could not export "' + n + '".';
+  },
+  workspaceImported: function(n) {
+    return 'Imported workspace "' + n + '"';
+  },
+  workspaceImportInvalid: function(file) {
+    return file + " is not a Workspace Manager export.";
   }
 };
 var restore = {
@@ -10085,12 +10112,91 @@ function resolveLocale(override) {
 function generateId() {
   return Date.now().toString(36) + Math.random().toString(36).substring(2, 11);
 }
-function isMacPlatform21() {
+function isSafeSessionId(id2) {
+  if (typeof id2 !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/i.test(id2)) return false;
+  return id2.toLowerCase() !== "index" && !Object.prototype.hasOwnProperty.call(Object.prototype, id2);
+}
+function hashString(text) {
+  let h1 = 3735928559;
+  let h2 = 1103547991;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ h1 >>> 16, 2246822507) ^ Math.imul(h2 ^ h2 >>> 13, 3266489909);
+  h2 = Math.imul(h2 ^ h2 >>> 16, 2246822507) ^ Math.imul(h1 ^ h1 >>> 13, 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+}
+function isMacPlatform2() {
   return typeof navigator !== "undefined" && typeof navigator.platform === "string" && navigator.platform.indexOf("Mac") !== -1;
 }
 function isModPressed(e) {
   if (!e) return false;
-  return isMacPlatform21() ? !!e.metaKey : !!e.ctrlKey;
+  return isMacPlatform2() ? !!e.metaKey : !!e.ctrlKey;
+}
+
+// src/core/window-bounds.ts
+function normalizeWindowRestoreMode(value) {
+  return value === "size-location" ? "size-location" : "size";
+}
+function finiteInt(value) {
+  return typeof value === "number" && isFinite(value) ? Math.round(value) : null;
+}
+function normalizeWindowBounds(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw;
+  const x = finiteInt(r.x);
+  const y = finiteInt(r.y);
+  const width = finiteInt(r.width);
+  const height = finiteInt(r.height);
+  if (x === null || y === null || width === null || height === null) return null;
+  if (width <= 0 || height <= 0) return null;
+  const out = { x, y, width, height };
+  if (r.maximized === true) out.maximized = true;
+  if (r.fullScreen === true) out.fullScreen = true;
+  return out;
+}
+function overlapArea(a, b) {
+  const w = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const h = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  return w > 0 && h > 0 ? w * h : 0;
+}
+function centerDistance(a, b) {
+  const dx = a.x + a.width / 2 - (b.x + b.width / 2);
+  const dy = a.y + a.height / 2 - (b.y + b.height / 2);
+  return dx * dx + dy * dy;
+}
+function pickWorkArea(rect, workAreas) {
+  if (workAreas.length === 0) return null;
+  let best = workAreas[0];
+  let bestOverlap = overlapArea(rect, best);
+  for (const area of workAreas.slice(1)) {
+    const overlap = overlapArea(rect, area);
+    if (overlap > bestOverlap) {
+      best = area;
+      bestOverlap = overlap;
+    }
+  }
+  if (bestOverlap > 0) return best;
+  let nearest = workAreas[0];
+  for (const area of workAreas.slice(1)) {
+    if (centerDistance(rect, area) < centerDistance(rect, nearest)) nearest = area;
+  }
+  return nearest;
+}
+function fitRectToWorkAreas(rect, workAreas) {
+  const area = pickWorkArea(rect, workAreas);
+  if (!area) return { ...rect };
+  const width = Math.min(rect.width, area.width);
+  const height = Math.min(rect.height, area.height);
+  const x = Math.min(Math.max(rect.x, area.x), area.x + area.width - width);
+  const y = Math.min(Math.max(rect.y, area.y), area.y + area.height - height);
+  return { x, y, width, height };
+}
+function resolveTargetRect(pinned, current, mode, workAreas) {
+  const wanted = mode === "size-location" ? { x: pinned.x, y: pinned.y, width: pinned.width, height: pinned.height } : { x: current.x, y: current.y, width: pinned.width, height: pinned.height };
+  return fitRectToWorkAreas(wanted, workAreas);
 }
 
 // src/core/layout-utils.ts
@@ -10183,77 +10289,6 @@ function layoutsEqualStructural(a, b, options = {}) {
     return layoutsEqual(a, b);
   }
 }
-
-// src/core/default-data.ts
-var DEFAULT_DATA = {
-  activeSessionId: null,
-  sessions: {},
-  sessionOrder: [],
-  language: "auto",
-  previewNext: true,
-  previewPrevious: true,
-  confirmDeleteByHotkey: true,
-  confirmQuickActions: false,
-  autoSaveOnSwitch: false,
-  warnOnUnsavedSwitch: true,
-  highlightUnsavedSessionChanges: true,
-  restoreSidebars: true,
-  statusBarQuickSwitcher: true,
-  groupFeatureEnabled: true,
-  macMenuBarEnabled: false,
-  menuBarNameColorLight: "",
-  menuBarNameColorDark: "",
-  ribbonSyncToFutureSessions: false,
-  syncedRibbonHiddenItems: null,
-  ribbonLockUnknownItems: "hidden",
-  ribbonLockAnnouncedIds: [],
-  windowRestoreMode: "size",
-  showFilterInput: false,
-  overlayDefaultFocus: "current-session",
-  showActiveSwitchCommand: false,
-  numberedSwitchCommands: true,
-  searchOverlayPosition: null,
-  searchOverlaySize: null,
-  groups: {},
-  groupOrder: [],
-  sessionGroups: {},
-  activeGroupId: null,
-  versionHistoryEnabled: true,
-  versionHistorySnapshotInterval: 5,
-  versionHistoryCtrlRmbRestore: true,
-  versionHistoryConfirmRestore: true,
-  statusBarModScrollSwitch: false,
-  statusBarScrollPreset: "trackpad",
-  statusBarScrollModifierMode: "none",
-  statusBarScrollThreshold: 30,
-  statusBarScrollCooldownMs: 500,
-  statusBarScrollResetMs: 250,
-  statusBarScrollInvert: false,
-  // Status-bar session-name colour (drives the --wsmgr-status-name-color CSS
-  // custom property), one value per Obsidian theme mode. Empty means "use the
-  // theme default".
-  statusBarNameColorLight: "",
-  statusBarNameColorDark: "",
-  // Unsaved-changes status-bar highlight colour (drives the
-  // --wsmgr-unsaved-color CSS custom property; the highlight background is a
-  // computed tint of this colour). Empty means "use the theme default".
-  unsavedHighlightColorLight: "",
-  unsavedHighlightColorDark: "",
-  statusBarActions: {
-    click: "sessionManager",
-    altClick: "nextSession",
-    modClick: "saveSession",
-    shiftClick: "none",
-    middleClick: "none",
-    altMiddleClick: "none",
-    modMiddleClick: "reloadWithoutSaving",
-    shiftMiddleClick: "none",
-    rightClick: "sessionMenu",
-    altRightClick: "none",
-    modRightClick: "restoreLatestHistory",
-    shiftRightClick: "none"
-  }
-};
 
 // src/core/ribbon-lock.ts
 function cloneHiddenItems(raw) {
@@ -10529,146 +10564,118 @@ function collectSessionHistory(data) {
   return out;
 }
 
-// src/core/window-bounds.ts
-function normalizeWindowRestoreMode(value) {
-  return value === "size-location" ? "size-location" : "size";
+// src/core/workspace-file.ts
+var FILE_TYPE = "workspace-mgr/workspace";
+var FILE_VERSION = 1;
+var WORKSPACE_FILE_SUFFIX = ".workspace.json";
+function exportFileName(sessionName) {
+  const safe = sessionName.replace(/[\\/:*?"<>|#^[\]\p{Cc}]/gu, "-").replace(/^[.\s]+|[.\s]+$/g, "").slice(0, 100);
+  return (safe || "workspace") + WORKSPACE_FILE_SUFFIX;
 }
-function finiteInt(value) {
-  return typeof value === "number" && isFinite(value) ? Math.round(value) : null;
+function serializeWorkspace(session) {
+  const { name, layout, windowBounds } = session;
+  return JSON.stringify({ type: FILE_TYPE, version: FILE_VERSION, workspace: { name, layout, windowBounds } }, null, 2);
 }
-function normalizeWindowBounds(raw) {
-  if (!raw || typeof raw !== "object") return null;
-  const r = raw;
-  const x = finiteInt(r.x);
-  const y = finiteInt(r.y);
-  const width = finiteInt(r.width);
-  const height = finiteInt(r.height);
-  if (x === null || y === null || width === null || height === null) return null;
-  if (width <= 0 || height <= 0) return null;
-  const out = { x, y, width, height };
-  if (r.maximized === true) out.maximized = true;
-  if (r.fullScreen === true) out.fullScreen = true;
-  return out;
+function isObject(value) {
+  return !!value && typeof value === "object" && !Array.isArray(value);
 }
-function overlapArea(a, b) {
-  const w = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
-  const h = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
-  return w > 0 && h > 0 ? w * h : 0;
-}
-function centerDistance(a, b) {
-  const dx = a.x + a.width / 2 - (b.x + b.width / 2);
-  const dy = a.y + a.height / 2 - (b.y + b.height / 2);
-  return dx * dx + dy * dy;
-}
-function pickWorkArea(rect, workAreas) {
-  if (workAreas.length === 0) return null;
-  let best = workAreas[0];
-  let bestOverlap = overlapArea(rect, best);
-  for (const area of workAreas.slice(1)) {
-    const overlap = overlapArea(rect, area);
-    if (overlap > bestOverlap) {
-      best = area;
-      bestOverlap = overlap;
-    }
+function parseWorkspace(content) {
+  let file;
+  try {
+    file = JSON.parse(content.replace(/^﻿/, ""));
+  } catch (e) {
+    return null;
   }
-  if (bestOverlap > 0) return best;
-  let nearest = workAreas[0];
-  for (const area of workAreas.slice(1)) {
-    if (centerDistance(rect, area) < centerDistance(rect, nearest)) nearest = area;
-  }
-  return nearest;
-}
-function fitRectToWorkAreas(rect, workAreas) {
-  const area = pickWorkArea(rect, workAreas);
-  if (!area) return { ...rect };
-  const width = Math.min(rect.width, area.width);
-  const height = Math.min(rect.height, area.height);
-  const x = Math.min(Math.max(rect.x, area.x), area.x + area.width - width);
-  const y = Math.min(Math.max(rect.y, area.y), area.y + area.height - height);
-  return { x, y, width, height };
-}
-function resolveTargetRect(pinned, current, mode, workAreas) {
-  const wanted = mode === "size-location" ? { x: pinned.x, y: pinned.y, width: pinned.width, height: pinned.height } : { x: current.x, y: current.y, width: pinned.width, height: pinned.height };
-  return fitRectToWorkAreas(wanted, workAreas);
+  if (!isObject(file) || file.type !== FILE_TYPE || file.version !== FILE_VERSION) return null;
+  const workspace = file.workspace;
+  if (!isObject(workspace) || typeof workspace.name !== "string") return null;
+  const name = workspace.name.trim();
+  if (!name || !isObject(workspace.layout) || !isObject(workspace.layout.main)) return null;
+  const windowBounds = normalizeWindowBounds(workspace.windowBounds);
+  return { name, layout: workspace.layout, ...windowBounds ? { windowBounds } : {} };
 }
 
-// src/core/session-service.ts
-var SESSION_SWITCH_NOTICE_DURATION_MS = 1200;
-var STARTUP_SETTLE_MS = 1200;
-var STARTUP_LAYOUT_CHANGE_SETTLE_MS = 400;
-var STARTUP_SETTLE_MAX_MS = 5e3;
-var HOUR = 36e5;
-var DAY = 864e5;
-var WEEK = 7 * DAY;
-var MAX_HISTORY = 45;
-function findSessionByName(data, name) {
-  const sessions = data && data.sessions || {};
-  for (const key of Object.keys(sessions)) {
-    if (sessions[key] && sessions[key].name === name) return sessions[key];
+// src/core/default-data.ts
+var DEFAULT_DATA = {
+  activeSessionId: null,
+  sessions: {},
+  sessionOrder: [],
+  language: "auto",
+  previewNext: true,
+  previewPrevious: true,
+  confirmDeleteByHotkey: true,
+  confirmQuickActions: false,
+  autoSaveOnSwitch: false,
+  warnOnUnsavedSwitch: true,
+  highlightUnsavedSessionChanges: true,
+  restoreSidebars: true,
+  statusBarQuickSwitcher: true,
+  groupFeatureEnabled: true,
+  macMenuBarEnabled: false,
+  menuBarNameColorLight: "",
+  menuBarNameColorDark: "",
+  ribbonSyncToFutureSessions: false,
+  syncedRibbonHiddenItems: null,
+  ribbonLockUnknownItems: "hidden",
+  ribbonLockAnnouncedIds: [],
+  windowRestoreMode: "size",
+  showFilterInput: false,
+  overlayDefaultFocus: "current-session",
+  showActiveSwitchCommand: false,
+  numberedSwitchCommands: true,
+  searchOverlayPosition: null,
+  searchOverlaySize: null,
+  groups: {},
+  groupOrder: [],
+  sessionGroups: {},
+  activeGroupId: null,
+  versionHistoryEnabled: true,
+  versionHistorySnapshotInterval: 5,
+  versionHistoryCtrlRmbRestore: true,
+  versionHistoryConfirmRestore: true,
+  statusBarModScrollSwitch: false,
+  statusBarScrollPreset: "trackpad",
+  statusBarScrollModifierMode: "none",
+  statusBarScrollThreshold: 30,
+  statusBarScrollCooldownMs: 500,
+  statusBarScrollResetMs: 250,
+  statusBarScrollInvert: false,
+  // Status-bar session-name colour (drives the --wsmgr-status-name-color CSS
+  // custom property), one value per Obsidian theme mode. Empty means "use the
+  // theme default".
+  statusBarNameColorLight: "",
+  statusBarNameColorDark: "",
+  // Unsaved-changes status-bar highlight colour (drives the
+  // --wsmgr-unsaved-color CSS custom property; the highlight background is a
+  // computed tint of this colour). Empty means "use the theme default".
+  unsavedHighlightColorLight: "",
+  unsavedHighlightColorDark: "",
+  statusBarActions: {
+    click: "sessionManager",
+    altClick: "nextSession",
+    modClick: "saveSession",
+    shiftClick: "none",
+    middleClick: "none",
+    altMiddleClick: "none",
+    modMiddleClick: "reloadWithoutSaving",
+    shiftMiddleClick: "none",
+    rightClick: "sessionMenu",
+    altRightClick: "none",
+    modRightClick: "restoreLatestHistory",
+    shiftRightClick: "none"
   }
-  return null;
-}
-var SessionService = class {
-  constructor() {
-    // --- Transient switch/startup state ---
+};
+
+// src/core/session/session-core.ts
+var LAYOUT_FLUX_MAX_MS = 3e4;
+var SessionCore = class {
+  constructor(deps) {
     this.isSwitchingSession = false;
     this.switchLockAt = 0;
-    this.pendingSwitchRequest = null;
-    this.startupSettleStartedAt = 0;
-    this.startupSettleUntil = 0;
-    this.startupSettleTimer = null;
-    this.startupFlushTimer = null;
-    this.switchOverlayEl = null;
-    this.sessionSwitchNotice = null;
-    // Public so the shell and tests can inspect the currently registered dynamic
-    // switch-command ids (mirrors the reference plugin's field of the same name).
-    this._dynamicSessionCommandIds = [];
-    this._historySnapshotTimer = null;
+    this.layoutsBeingApplied = 0;
+    this.layoutApplyStartedAt = 0;
+    Object.assign(this, deps);
   }
-  // ========================================================================
-  // Collaborators — overridden by the shell, stubbed by tests. Inert here so
-  // the core has no hard dependency on Obsidian.
-  // ========================================================================
-  persistData() {
-    return Promise.resolve();
-  }
-  updateStatusBar() {
-  }
-  addCommand(_command) {
-  }
-  removeCommand(_id) {
-  }
-  /** Show a transient notification (wraps Obsidian's Notice in the shell). */
-  notify(_message) {
-  }
-  hideSwitchOverlay() {
-  }
-  hideSearchOverlay() {
-  }
-  showSwitchPreviewOverlay(_ordered, _index, _viewGroupId) {
-  }
-  showSwitchFeedbackOverlay(_ordered, _index, _viewGroupId, _overlayOptions) {
-  }
-  /** True when a modal/overlay is blocking a switch (DOM check in the shell). */
-  hasBlockingSwitchUi() {
-    return false;
-  }
-  /** Open a name-prompt modal (RenameModal in the shell). Inert by default. */
-  promptSessionName(_options) {
-  }
-  /**
-   * Open the unsaved-switch confirmation (modal in the shell). The inert
-   * default proceeds by discarding, so switch flows never hang in tests.
-   */
-  openUnsavedSwitchModal(_message, _onSave, onDiscard, _onCancel) {
-    onDiscard();
-  }
-  /** Resize/move the main window to a pinned size (window adapter in the shell). */
-  restoreWindowBounds(_bounds) {
-  }
-  // ========================================================================
-  // sessions.js — ordering, indices, active session, layout access
-  // ========================================================================
   syncSessionOrder() {
     const sessions = this.data.sessions;
     this.data.sessionOrder = this.data.sessionOrder.filter((id2) => !!sessions[id2]);
@@ -10688,80 +10695,6 @@ var SessionService = class {
   getOrderedSessionsUnfiltered() {
     const sessions = this.data.sessions;
     return this.data.sessionOrder.map((id2) => sessions[id2]).filter((s) => !!s);
-  }
-  getOrderedSessionsForGroup(groupId) {
-    const all = this.getOrderedSessionsUnfiltered();
-    if (!this.isGroupFeatureEnabled()) return all;
-    const targetGroupId = groupId || null;
-    if (!targetGroupId) return all;
-    const sessionGroups = this.data.sessionGroups || {};
-    return all.filter((s) => {
-      const groups = sessionGroups[s.id];
-      return groups && groups.indexOf(targetGroupId) !== -1;
-    });
-  }
-  getOrderedSessions() {
-    if (!this.isGroupFeatureEnabled()) return this.getOrderedSessionsUnfiltered();
-    return this.getOrderedSessionsForGroup(this.data.activeGroupId);
-  }
-  mergeVisibleSessionOrder(visibleOrder) {
-    const fullOrder = Array.isArray(this.data.sessionOrder) ? this.data.sessionOrder : [];
-    const visible = Array.isArray(visibleOrder) ? visibleOrder : [];
-    const visibleSet = {};
-    for (const id2 of visible) visibleSet[id2] = true;
-    let visibleIdx = 0;
-    const merged = [];
-    for (const id2 of fullOrder) {
-      if (visibleSet[id2]) merged.push(visible[visibleIdx++]);
-      else merged.push(id2);
-    }
-    while (visibleIdx < visible.length) merged.push(visible[visibleIdx++]);
-    return merged;
-  }
-  setSessionOrderFromVisible(visibleOrder, options) {
-    const prev = Array.isArray(this.data.sessionOrder) ? this.data.sessionOrder : [];
-    const merged = this.mergeVisibleSessionOrder(visibleOrder);
-    let changed = prev.length !== merged.length;
-    if (!changed) {
-      for (let i = 0; i < prev.length; i++) {
-        if (prev[i] !== merged[i]) {
-          changed = true;
-          break;
-        }
-      }
-    }
-    this.data.sessionOrder = merged;
-    if (changed) this.data.sessionOrderModified = Date.now();
-    if (!(options && options.syncCommands === false)) this.syncSessionCommands();
-    if (options && options.persist === false) return Promise.resolve(changed);
-    if (!changed) return Promise.resolve(false);
-    return this.persistData().then(() => true);
-  }
-  /**
-   * Move a session one block-neighbour up or down in the saved session order.
-   * `visibleIds` is the block the view shows (e.g. one group's sessions), so
-   * the session swaps places with its visible neighbour and every session
-   * outside the block keeps its slot. Returns false at either end.
-   */
-  moveSessionInOrder(sessionId, offset, visibleIds) {
-    const visible = visibleIds.filter((id2) => !!this.data.sessions[id2]);
-    const from = visible.indexOf(sessionId);
-    const to = from + offset;
-    if (from === -1 || offset === 0 || to < 0 || to >= visible.length) return Promise.resolve(false);
-    this.syncSessionOrder();
-    visible.splice(from, 1);
-    visible.splice(to, 0, sessionId);
-    return this.setSessionOrderFromVisible(visible).then((changed) => {
-      if (changed) this.updateStatusBar();
-      return changed;
-    });
-  }
-  /** Reset the saved session order to A–Z by name. */
-  sortSessionsByName() {
-    const sessions = this.data.sessions;
-    this.syncSessionOrder();
-    const sorted = this.data.sessionOrder.slice().sort((a, b) => sessions[a].name.localeCompare(sessions[b].name));
-    return this.setSessionOrderFromVisible(sorted);
   }
   getSessionIndex(sessions, sessionId) {
     const idx = this.findSessionIndex(sessions, sessionId);
@@ -10784,15 +10717,6 @@ var SessionService = class {
     if (!this.data.activeSessionId) return null;
     return this.data.sessions[this.data.activeSessionId] || null;
   }
-  // Layout seams. The shell wires these to the LayoutAdapter so that every
-  // getLayout/changeLayout call is confined to that one adapter module; the
-  // defaults here (and in tests) fall back to the injected app.
-  getCurrentWorkspaceLayout() {
-    return this.app.workspace.getLayout();
-  }
-  changeWorkspaceLayout(layout) {
-    return this.app.workspace.changeLayout(layout);
-  }
   serializeLayout(layout) {
     return serializeLayout(layout);
   }
@@ -10804,9 +10728,6 @@ var SessionService = class {
     if (this.isRibbonLocked()) return layoutsEqualStructural(withoutRibbon(a), withoutRibbon(b), { restoreScope });
     return layoutsEqualStructural(a, b, { restoreScope });
   }
-  // ========================================================================
-  // layout-restore.js
-  // ========================================================================
   isSidebarRestoreEnabled() {
     return this.data.restoreSidebars !== false;
   }
@@ -10824,26 +10745,226 @@ var SessionService = class {
     }
     return mergeMainLayoutIntoCurrent(layout, currentLayout);
   }
-  applyWorkspaceLayout(layout, options) {
-    const opts = options || {};
-    if (!layout) return Promise.resolve();
-    const nextLayout = this.buildLayoutForRestore(layout);
-    const apply = Promise.resolve(this.changeWorkspaceLayout(nextLayout));
-    if (opts.catchErrors === false) return apply;
-    return apply.catch(() => {
+  /** True while a layout is being swapped, when the live layout belongs to no session yet. */
+  isLayoutInFlux() {
+    const recent = (at) => !at || Date.now() - at < LAYOUT_FLUX_MAX_MS;
+    return this.isSwitchingSession && recent(this.switchLockAt) || this.layoutsBeingApplied > 0 && recent(this.layoutApplyStartedAt);
+  }
+  /** Guard for user actions that would store or replace the live layout mid-swap. */
+  refuseWhileLayoutInFlux(silent) {
+    if (!this.isLayoutInFlux()) return false;
+    if (!silent) this.notify(L.switchInProgress);
+    return true;
+  }
+  /**
+   * Load a saved layout into the window. Rejects when Obsidian cannot load it,
+   * so callers must only commit state (active session, layouts) on success.
+   */
+  async applyWorkspaceLayout(layout) {
+    if (!layout) return;
+    this.layoutsBeingApplied++;
+    this.layoutApplyStartedAt = Date.now();
+    try {
+      await this.changeWorkspaceLayout(this.buildLayoutForRestore(layout));
+    } finally {
+      this.layoutsBeingApplied--;
+    }
+    this.onLayoutApplied();
+  }
+  reportLayoutFailure(sessionName, error) {
+    console.error('[workspace-mgr] could not load the layout of "' + sessionName + '"', error);
+    this.notify(L.layoutLoadFailed(sessionName));
+  }
+  getRibbonLock() {
+    return normalizeRibbonLock(this.data.ribbonLock);
+  }
+  isRibbonLocked() {
+    const lock = this.getRibbonLock();
+    return !!(lock && lock.enabled);
+  }
+  isAutoSaveOnSwitchEnabled() {
+    return this.data.autoSaveOnSwitch !== false;
+  }
+  persistIfNeeded(options) {
+    if (options && options.persist === false) return Promise.resolve(true);
+    return this.persistData();
+  }
+};
+
+// src/core/session/session-history.ts
+var HOUR = 36e5;
+var DAY = 864e5;
+var WEEK = 7 * DAY;
+var MAX_HISTORY = 45;
+var SessionHistory = class extends SessionCore {
+  constructor() {
+    super(...arguments);
+    this._historySnapshotTimer = null;
+  }
+  isVersionHistoryEnabled() {
+    return !!this.data.versionHistoryEnabled;
+  }
+  getVersionHistorySnapshotInterval() {
+    const val = this.data.versionHistorySnapshotInterval;
+    if (typeof val !== "number" || val < 1) return 5;
+    return val;
+  }
+  isVersionHistoryCtrlRmbEnabled() {
+    return this.data.versionHistoryCtrlRmbRestore !== false;
+  }
+  isVersionHistoryConfirmRestoreEnabled() {
+    return this.data.versionHistoryConfirmRestore !== false;
+  }
+  countPanesInLayout(layout) {
+    let count = 0;
+    const walk = (node) => {
+      if (!node || typeof node !== "object") return;
+      const n = node;
+      if (n.type === "leaf") {
+        count++;
+        return;
+      }
+      if (Array.isArray(n.children)) for (const child of n.children) walk(child);
+      if (n.main) walk(n.main);
+    };
+    const root = layout;
+    if (root && root.main) walk(root.main);
+    return count;
+  }
+  compactHistory(history) {
+    if (!history || history.length === 0) return [];
+    const now = Date.now();
+    history.sort((a, b) => b.savedAt - a.savedAt);
+    const result = [];
+    const buckets = {};
+    for (const entry of history) {
+      const age = now - entry.savedAt;
+      let key;
+      if (age <= HOUR) {
+        result.push(entry);
+      } else if (age <= DAY) {
+        key = "h" + Math.floor(age / HOUR);
+        if (!buckets[key]) {
+          buckets[key] = true;
+          result.push(entry);
+        }
+      } else if (age <= WEEK) {
+        key = "d" + Math.floor(age / DAY);
+        if (!buckets[key]) {
+          buckets[key] = true;
+          result.push(entry);
+        }
+      } else if (age <= 30 * DAY) {
+        key = "w" + Math.floor(age / WEEK);
+        if (!buckets[key]) {
+          buckets[key] = true;
+          result.push(entry);
+        }
+      }
+    }
+    if (result.length > MAX_HISTORY) result.length = MAX_HISTORY;
+    return result;
+  }
+  pushLayoutToHistory(session) {
+    if (!this.isVersionHistoryEnabled()) return;
+    if (!session || !session.layout) return;
+    if (!session.history) session.history = [];
+    const lastEntry = session.history.length > 0 ? session.history[0] : null;
+    if (lastEntry && this.layoutsEqualStructural(session.layout, lastEntry.layout)) return;
+    session.history.unshift({ layout: cloneLayout(session.layout), savedAt: Date.now() });
+    session.history = this.compactHistory(session.history);
+  }
+  async restoreFromHistoryEntry(sessionId, entryIndex) {
+    var _a, _b, _c;
+    const entry = (_b = (_a = this.data.sessions[sessionId]) == null ? void 0 : _a.history) == null ? void 0 : _b[entryIndex];
+    if (!entry) return false;
+    if (sessionId === this.data.activeSessionId) {
+      if (this.refuseWhileLayoutInFlux()) return false;
+      try {
+        await this.applyWorkspaceLayout(entry.layout);
+      } catch (error) {
+        this.reportLayoutFailure(((_c = this.data.sessions[sessionId]) == null ? void 0 : _c.name) || "", error);
+        this.updateStatusBar();
+        return false;
+      }
+    }
+    const session = this.data.sessions[sessionId];
+    if (!session) return false;
+    this.pushLayoutToHistory(session);
+    session.layout = cloneLayout(entry.layout);
+    session.modified = Date.now();
+    this.updateStatusBar();
+    await this.persistData();
+    return true;
+  }
+  quickRestoreLatestHistory() {
+    const L2 = L;
+    const session = this.getActiveSession();
+    if (!session || !session.history || session.history.length === 0) {
+      this.notify(L2.historyNoEntries);
+      return Promise.resolve(false);
+    }
+    return this.restoreFromHistoryEntry(session.id, 0).then((ok) => {
+      if (ok) this.notify(L2.historyQuickRestored(session.name));
+      return ok;
     });
   }
-  // ========================================================================
-  // sessions-validation.js
-  // ========================================================================
-  isSessionNameTaken(name, excludeSessionId) {
-    const sessions = this.data.sessions || {};
+  clearVersionHistoryEntries() {
+    const sessions = this.data && this.data.sessions || {};
+    let changed = false;
     for (const id2 of Object.keys(sessions)) {
-      if (excludeSessionId && id2 === excludeSessionId) continue;
-      if (!sessions[id2]) continue;
-      if (sessions[id2].name === name) return true;
+      const session = sessions[id2];
+      if (!session || !Object.prototype.hasOwnProperty.call(session, "history")) continue;
+      delete session.history;
+      changed = true;
     }
-    return false;
+    return changed;
+  }
+  startHistorySnapshotTimer() {
+    this.stopHistorySnapshotTimer();
+    if (!this.isVersionHistoryEnabled()) return;
+    if (!this.isAutoSaveOnSwitchEnabled()) return;
+    const intervalMs = this.getVersionHistorySnapshotInterval() * 6e4;
+    this._historySnapshotTimer = setInterval(() => {
+      if (!this.isVersionHistoryEnabled() || !this.isAutoSaveOnSwitchEnabled()) {
+        this.stopHistorySnapshotTimer();
+        return;
+      }
+      if (this.isLayoutInFlux()) return;
+      const session = this.getActiveSession();
+      if (!session) return;
+      const currentLayout = this.getCurrentWorkspaceLayout();
+      if (this.layoutsEqualStructural(session.layout, currentLayout)) return;
+      this.pushLayoutToHistory(session);
+      session.layout = currentLayout;
+      session.modified = Date.now();
+      void this.persistData();
+    }, intervalMs);
+  }
+  stopHistorySnapshotTimer() {
+    if (this._historySnapshotTimer) {
+      clearInterval(this._historySnapshotTimer);
+      this._historySnapshotTimer = null;
+    }
+  }
+};
+
+// src/core/session/session-groups.ts
+var SessionGroups = class extends SessionHistory {
+  getOrderedSessionsForGroup(groupId) {
+    const all = this.getOrderedSessionsUnfiltered();
+    if (!this.isGroupFeatureEnabled()) return all;
+    const targetGroupId = groupId || null;
+    if (!targetGroupId) return all;
+    const sessionGroups = this.data.sessionGroups || {};
+    return all.filter((s) => {
+      const groups = sessionGroups[s.id];
+      return groups && groups.indexOf(targetGroupId) !== -1;
+    });
+  }
+  getOrderedSessions() {
+    if (!this.isGroupFeatureEnabled()) return this.getOrderedSessionsUnfiltered();
+    return this.getOrderedSessionsForGroup(this.data.activeGroupId);
   }
   isGroupNameTaken(name, excludeGroupId) {
     const groups = this.data.groups || {};
@@ -10853,78 +10974,6 @@ var SessionService = class {
       if (groups[id2].name === name) return true;
     }
     return false;
-  }
-  createSessionValidated(name, options) {
-    const L2 = L;
-    const opts = options || {};
-    const rawName = typeof name === "string" ? name : "";
-    let finalName = rawName.trim();
-    if (!finalName) {
-      if (rawName.length > 0) {
-        if (opts.notify !== false) this.notify(L2.emptyName);
-        return Promise.resolve({ created: false, reason: "empty", name: "", sessionId: null });
-      }
-      finalName = this.getNextSessionName();
-    }
-    if (this.isSessionNameTaken(finalName)) {
-      if (opts.notify !== false) this.notify(L2.duplicateName);
-      return Promise.resolve({ created: false, reason: "duplicate", name: finalName, sessionId: null });
-    }
-    return this.createSession(finalName).then(() => ({
-      created: true,
-      reason: "",
-      name: finalName,
-      sessionId: this.data.activeSessionId
-    }));
-  }
-  createSessionForViewedGroup(name, viewedGroupId, options) {
-    const groupsEnabled = this.isGroupFeatureEnabled();
-    const targetGroupId = groupsEnabled ? viewedGroupId || null : null;
-    const beforeActiveGroupId = groupsEnabled ? this.data.activeGroupId || null : null;
-    return this.createSessionValidated(name, options).then((result) => {
-      const res = result;
-      if (!res || !res.created) return res;
-      if (!groupsEnabled) {
-        res.viewGroupId = null;
-        return res;
-      }
-      const createdSessionId = res.sessionId;
-      if (targetGroupId && targetGroupId !== beforeActiveGroupId) {
-        return this.moveSessionToGroupExclusive(createdSessionId, targetGroupId).then(
-          () => this.resolveGroupSelection(targetGroupId).then((selection) => {
-            res.viewGroupId = selection.resolvedGroupId || null;
-            return res;
-          })
-        );
-      }
-      res.viewGroupId = this.data.activeGroupId || null;
-      return res;
-    });
-  }
-  renameSessionById(sessionId, newName, options) {
-    const L2 = L;
-    const opts = options || {};
-    const session = this.data.sessions[sessionId];
-    if (!session) return Promise.resolve(false);
-    const normalized = typeof newName === "string" ? newName.trim() : "";
-    if (!normalized) {
-      if (opts.notify !== false) this.notify(L2.emptyName);
-      return Promise.resolve(false);
-    }
-    if (normalized === session.name) return Promise.resolve(false);
-    if (this.isSessionNameTaken(normalized, sessionId)) {
-      if (opts.notify !== false) this.notify(L2.duplicateName);
-      return Promise.resolve(false);
-    }
-    const oldName = session.name;
-    session.name = normalized;
-    session.modified = Date.now();
-    this.updateStatusBar();
-    this.syncSessionCommands();
-    return this.persistData().then(() => {
-      if (opts.notify !== false) this.notify(L2.renamed(oldName, normalized));
-      return true;
-    });
   }
   createGroupValidated(name, options) {
     const L2 = L;
@@ -10958,436 +11007,6 @@ var SessionService = class {
     }
     return this.renameGroup(groupId, normalized);
   }
-  // ========================================================================
-  // session-crud.js
-  // ========================================================================
-  getDefaultSessionName() {
-    return L.defaultSessionName;
-  }
-  getAutoSessionName(n) {
-    return L.sessionAutoName(n);
-  }
-  insertSessionAndActivate(session) {
-    this.data.sessions[session.id] = session;
-    this.data.sessionOrder.push(session.id);
-    this.data.activeSessionId = session.id;
-    this.attachSessionToActiveGroup(session.id);
-  }
-  createSessionRecord(id2, name, layout, options) {
-    const opts = options || {};
-    const record = {
-      id: id2,
-      name,
-      modified: typeof opts.modified === "number" ? opts.modified : Date.now(),
-      layout: layout != null ? layout : void 0
-    };
-    if (opts.isDefault) record.isDefault = true;
-    return record;
-  }
-  createSession(name) {
-    const id2 = generateId();
-    const layout = this.applyRibbonSyncToNewLayout(this.getCurrentWorkspaceLayout());
-    this.insertSessionAndActivate(this.createSessionRecord(id2, name, layout));
-    this.updateStatusBar();
-    this.syncSessionCommands();
-    return this.persistData();
-  }
-  deleteSession(sessionId) {
-    const session = this.data.sessions[sessionId];
-    if (!session || Object.keys(this.data.sessions).length <= 1) return Promise.resolve(false);
-    const wasActive = this.data.activeSessionId === sessionId;
-    let nextActiveId = null;
-    delete this.data.sessions[sessionId];
-    this.data.deletedSessions = recordSessionTombstone(this.data.deletedSessions, sessionId, Date.now());
-    const orderIdx = this.data.sessionOrder.indexOf(sessionId);
-    if (orderIdx !== -1) this.data.sessionOrder.splice(orderIdx, 1);
-    if (this.data.sessionGroups && this.data.sessionGroups[sessionId]) {
-      delete this.data.sessionGroups[sessionId];
-    }
-    if (wasActive) {
-      const fallbackIdx = Math.min(orderIdx, this.data.sessionOrder.length - 1);
-      const remaining = this.data.sessionOrder[fallbackIdx] || Object.keys(this.data.sessions)[0];
-      nextActiveId = remaining || null;
-      this.data.activeSessionId = nextActiveId;
-    }
-    let applyNextLayout = Promise.resolve();
-    if (wasActive && nextActiveId) {
-      const nextSession = this.data.sessions[nextActiveId];
-      applyNextLayout = nextSession && nextSession.layout ? this.applyWorkspaceLayout(nextSession.layout) : Promise.resolve();
-    }
-    this.updateStatusBar();
-    this.syncSessionCommands();
-    return applyNextLayout.then(() => this.persistData()).then(() => true);
-  }
-  deleteAllInactiveSessions() {
-    const activeId = this.data.activeSessionId;
-    const ids = Object.keys(this.data.sessions || {}).filter((id2) => id2 !== activeId);
-    return Promise.all(ids.map((id2) => this.deleteSession(id2))).then((results) => {
-      let deletedCount = 0;
-      for (const r of results) if (r) deletedCount++;
-      return deletedCount;
-    });
-  }
-  getNextSessionName() {
-    const sessions = this.data.sessions;
-    const existing = {};
-    for (const key of Object.keys(sessions)) existing[sessions[key].name] = true;
-    let n = 1;
-    while (existing[this.getAutoSessionName(n)]) n++;
-    return this.getAutoSessionName(n);
-  }
-  resetSessionsToDefault() {
-    const id2 = generateId();
-    this.hideSwitchOverlay();
-    this.data.sessions = {};
-    this.data.sessionOrder = [];
-    this.data.activeSessionId = null;
-    this.data.groups = {};
-    this.data.groupOrder = [];
-    this.data.sessionGroups = {};
-    this.data.activeGroupId = null;
-    this.data.sessions[id2] = this.createSessionRecord(
-      id2,
-      this.getDefaultSessionName(),
-      this.getCurrentWorkspaceLayout(),
-      { isDefault: true }
-    );
-    this.data.sessionOrder.push(id2);
-    this.data.activeSessionId = id2;
-    this.updateStatusBar();
-    this.syncSessionCommands();
-    return this.persistData();
-  }
-  createEmptySession() {
-    var _a, _b;
-    const L2 = L;
-    const name = this.getNextSessionName();
-    this.captureActiveSessionLayoutIfAutoSave();
-    const id2 = generateId();
-    const session = this.createSessionRecord(id2, name, null);
-    this.insertSessionAndActivate(session);
-    const leaves = [];
-    (_b = (_a = this.app.workspace).iterateRootLeaves) == null ? void 0 : _b.call(_a, (leaf) => leaves.push(leaf));
-    for (const leaf of leaves) leaf.detach();
-    session.layout = this.applyRibbonSyncToNewLayout(this.getCurrentWorkspaceLayout());
-    this.updateStatusBar();
-    this.syncSessionCommands();
-    this.notify(L2.created(name));
-    return this.persistData();
-  }
-  duplicateCurrentSession() {
-    const L2 = L;
-    const name = this.getNextSessionName();
-    this.captureActiveSessionLayoutIfAutoSave();
-    const id2 = generateId();
-    const layout = this.applyRibbonSyncToNewLayout(this.getCurrentWorkspaceLayout());
-    this.insertSessionAndActivate(this.createSessionRecord(id2, name, layout));
-    this.updateStatusBar();
-    this.syncSessionCommands();
-    this.notify(L2.duplicated(name));
-    return this.persistData();
-  }
-  /** Duplicate an arbitrary session by ID (does NOT switch to the copy). */
-  duplicateSession(sessionId) {
-    const L2 = L;
-    const source = this.data.sessions[sessionId];
-    if (!source) return Promise.resolve(void 0);
-    const name = this.getNextSessionName();
-    const newId = generateId();
-    const layout = this.applyRibbonSyncToNewLayout(cloneLayout(source.layout));
-    this.data.sessions[newId] = this.createSessionRecord(newId, name, layout);
-    if (source.windowBounds) this.data.sessions[newId].windowBounds = { ...source.windowBounds };
-    this.data.sessionOrder.push(newId);
-    const groups = (this.data.sessionGroups || {})[sessionId];
-    if (groups && groups.length > 0) {
-      if (!this.data.sessionGroups) this.data.sessionGroups = {};
-      this.data.sessionGroups[newId] = groups.slice();
-    }
-    this.syncSessionCommands();
-    this.notify(L2.duplicated(name));
-    return this.persistData();
-  }
-  // ========================================================================
-  // Ribbon sync — replicate one session's left ribbon to the rest. Obsidian
-  // stores the ribbon per saved layout as layout['left-ribbon'].hiddenItems,
-  // and that map's key order IS the icon order (the ribbon sorts its items
-  // by it on load), so copying the map copies both order and visibility.
-  // The ribbon lock below supersedes this while it is on.
-  // ========================================================================
-  getRibbonHiddenItems(sessionId) {
-    var _a;
-    const session = this.data.sessions[sessionId];
-    const ribbon = (_a = session == null ? void 0 : session.layout) == null ? void 0 : _a["left-ribbon"];
-    return ribbon && ribbon.hiddenItems ? { ...ribbon.hiddenItems } : null;
-  }
-  /**
-   * Replicate `sourceSessionId`'s ribbon visibility onto every other
-   * existing session, and remember it as the canonical snapshot new
-   * sessions pick up when `ribbonSyncToFutureSessions` is enabled.
-   */
-  syncRibbonFromSession(sourceSessionId) {
-    const hiddenItems = this.getRibbonHiddenItems(sourceSessionId);
-    if (!hiddenItems) return Promise.resolve(false);
-    for (const id2 of Object.keys(this.data.sessions)) {
-      if (id2 === sourceSessionId) continue;
-      const session = this.data.sessions[id2];
-      const layout = session.layout ? cloneLayout(session.layout) : {};
-      layout["left-ribbon"] = { hiddenItems: { ...hiddenItems } };
-      session.layout = layout;
-      session.modified = Date.now();
-    }
-    this.data.syncedRibbonHiddenItems = { ...hiddenItems };
-    return this.persistData().then(() => true);
-  }
-  setRibbonSyncToFutureSessions(enabled) {
-    this.data.ribbonSyncToFutureSessions = enabled;
-    return this.persistData().then(() => true);
-  }
-  applyRibbonSyncToNewLayout(layout) {
-    if (!this.data.ribbonSyncToFutureSessions || !this.data.syncedRibbonHiddenItems) return layout;
-    const next = layout ? cloneLayout(layout) : {};
-    next["left-ribbon"] = { hiddenItems: { ...this.data.syncedRibbonHiddenItems } };
-    return next;
-  }
-  // ========================================================================
-  // Ribbon lock — one pinned ribbon re-applied after every layout load. The
-  // shell does the applying (it owns the live ribbon); this owns the data.
-  // ========================================================================
-  getRibbonLock() {
-    return normalizeRibbonLock(this.data.ribbonLock);
-  }
-  isRibbonLocked() {
-    const lock = this.getRibbonLock();
-    return !!(lock && lock.enabled);
-  }
-  /** Lock (or re-pin while locked) to `hiddenItems`, the live ribbon in order. */
-  lockRibbon(hiddenItems) {
-    const pinned = cloneHiddenItems(hiddenItems);
-    if (Object.keys(pinned).length === 0) return Promise.resolve(false);
-    this.data.ribbonLock = { enabled: true, hiddenItems: pinned, modified: Date.now() };
-    this.data.ribbonLockAnnouncedIds = [];
-    this.updateStatusBar();
-    return this.persistData().then(() => true);
-  }
-  unlockRibbon() {
-    const lock = this.getRibbonLock();
-    if (!lock || !lock.enabled) return Promise.resolve(false);
-    this.data.ribbonLock = { enabled: false, hiddenItems: lock.hiddenItems, modified: Date.now() };
-    this.updateStatusBar();
-    return this.persistData().then(() => true);
-  }
-  isRibbonLockUnknownHidden() {
-    return this.data.ribbonLockUnknownItems !== "shown";
-  }
-  setRibbonLockUnknownItems(value, options) {
-    this.data.ribbonLockUnknownItems = value === "shown" ? "shown" : "hidden";
-    return this.persistIfNeeded(options);
-  }
-  /** Of `ids`, the ones not yet announced; records them as announced. */
-  takeUnannouncedRibbonIds(ids) {
-    const announced = Array.isArray(this.data.ribbonLockAnnouncedIds) ? this.data.ribbonLockAnnouncedIds : [];
-    const fresh = ids.filter((id2) => announced.indexOf(id2) === -1);
-    if (fresh.length === 0) return [];
-    this.data.ribbonLockAnnouncedIds = announced.concat(fresh);
-    void this.persistData();
-    return fresh;
-  }
-  // ========================================================================
-  // Pinned window size — recorded only by an explicit pin, never by a save.
-  // ========================================================================
-  getWindowRestoreMode() {
-    return normalizeWindowRestoreMode(this.data.windowRestoreMode);
-  }
-  setWindowRestoreMode(value, options) {
-    this.data.windowRestoreMode = normalizeWindowRestoreMode(value);
-    return this.persistIfNeeded(options);
-  }
-  pinWindowBounds(sessionId, bounds) {
-    const session = this.data.sessions[sessionId];
-    const clean = normalizeWindowBounds(bounds);
-    if (!session || !clean) return Promise.resolve(false);
-    session.windowBounds = clean;
-    session.modified = Date.now();
-    return this.persistData().then(() => true);
-  }
-  clearWindowBounds(sessionId) {
-    const session = this.data.sessions[sessionId];
-    if (!session || !session.windowBounds) return Promise.resolve(false);
-    delete session.windowBounds;
-    session.modified = Date.now();
-    return this.persistData().then(() => true);
-  }
-  ensureDefaultSession() {
-    const hasDefault = Object.values(this.data.sessions).some((s) => s.isDefault);
-    if (hasDefault) return;
-    const id2 = generateId();
-    this.data.sessions[id2] = this.createSessionRecord(
-      id2,
-      this.getDefaultSessionName(),
-      this.getCurrentWorkspaceLayout(),
-      { isDefault: true }
-    );
-    this.data.sessionOrder.unshift(id2);
-    this.data.activeSessionId = id2;
-    this.updateStatusBar();
-    this.syncSessionCommands();
-    void this.persistData();
-  }
-  // ========================================================================
-  // session-saving.js
-  // ========================================================================
-  isAutoSaveOnSwitchEnabled() {
-    return this.data.autoSaveOnSwitch !== false;
-  }
-  isWarnOnUnsavedSwitchEnabled() {
-    return this.data.warnOnUnsavedSwitch !== false;
-  }
-  isUnsavedStatusBarHighlightEnabled() {
-    return this.data.highlightUnsavedSessionChanges !== false;
-  }
-  isActiveSessionDirty() {
-    const session = this.getActiveSession();
-    if (!session) return false;
-    let currentLayout;
-    try {
-      currentLayout = this.getCurrentWorkspaceLayout();
-    } catch (e) {
-      return false;
-    }
-    return !this.layoutsEqualStructural(session.layout, currentLayout);
-  }
-  shouldShowUnsavedStatusBarHighlight() {
-    return this.isUnsavedStatusBarHighlightEnabled() && !this.isAutoSaveOnSwitchEnabled() && this.isActiveSessionDirty();
-  }
-  setAutoSaveOnSwitch(enabled, options) {
-    const L2 = L;
-    const opts = options || {};
-    this.data.autoSaveOnSwitch = !!enabled;
-    const isOn = this.isAutoSaveOnSwitchEnabled();
-    if (isOn) this.startHistorySnapshotTimer();
-    else this.stopHistorySnapshotTimer();
-    this.updateStatusBar();
-    return this.persistData().then(() => {
-      if (opts.notify) this.notify(isOn ? L2.autoSaveEnabled : L2.autoSaveDisabled);
-      return isOn;
-    });
-  }
-  toggleAutoSaveOnSwitch(options) {
-    return this.setAutoSaveOnSwitch(!this.isAutoSaveOnSwitchEnabled(), options || {});
-  }
-  saveActiveSession(options) {
-    const L2 = L;
-    const opts = options || {};
-    const session = this.getActiveSession();
-    if (!session) {
-      if (!opts.silent) this.notify(L2.noSession);
-      return Promise.resolve(false);
-    }
-    if (!opts.silent && session.isDefault && session.name === this.getDefaultSessionName()) {
-      const doSave = (name2, resolve) => {
-        session.name = name2;
-        this.pushLayoutToHistory(session);
-        session.layout = this.getCurrentWorkspaceLayout();
-        session.modified = Date.now();
-        this.updateStatusBar();
-        this.syncSessionCommands();
-        void this.persistData().then(() => {
-          this.notify(L2.savedSession(name2));
-          resolve(true);
-        });
-      };
-      return new Promise((resolve) => {
-        this.promptSessionName({
-          title: L2.nameSessionTitle,
-          placeholder: L2.nameSessionPlaceholder,
-          buttonText: L2.saveInline,
-          skipButtonText: L2.saveWithoutNaming,
-          onSubmit: (newName) => doSave(newName, resolve),
-          onSkip: () => doSave(session.name, resolve)
-        });
-      });
-    }
-    const currentLayout = this.getCurrentWorkspaceLayout();
-    const changed = !this.layoutsEqualStructural(session.layout, currentLayout);
-    this.pushLayoutToHistory(session);
-    session.layout = currentLayout;
-    if (changed || opts.touchModified) session.modified = Date.now();
-    this.updateStatusBar();
-    const name = session.name;
-    return this.persistData().then(() => {
-      if (!opts.silent) this.notify(changed ? L2.savedSession(name) : L2.noChanges);
-      return changed;
-    });
-  }
-  /**
-   * Overwrite a session with the current layout. With `activate`, the target
-   * also becomes the active session: the window now shows exactly its layout,
-   * so the status bar should name it rather than the session we came from
-   * (whose own saved layout is left untouched).
-   */
-  overwriteSessionWithCurrentLayout(sessionId, options) {
-    const L2 = L;
-    const opts = options || {};
-    const session = this.data.sessions[sessionId];
-    if (!session) {
-      if (!opts.silent) this.notify(L2.noSession);
-      return Promise.resolve(false);
-    }
-    const currentLayout = this.getCurrentWorkspaceLayout();
-    const changed = !this.layoutsEqualStructural(session.layout, currentLayout);
-    this.pushLayoutToHistory(session);
-    session.layout = currentLayout;
-    if (changed || opts.touchModified) session.modified = Date.now();
-    if (opts.activate) this.data.activeSessionId = sessionId;
-    this.updateStatusBar();
-    return this.persistData().then(() => {
-      if (!opts.silent) {
-        this.notify(changed ? L2.savedCurrentLayoutToSession(session.name) : L2.noChanges);
-      }
-      return changed;
-    });
-  }
-  saveCurrentLayoutAsSessionName(name, options) {
-    const L2 = L;
-    const opts = options || {};
-    const sessionName = typeof name === "string" ? name.trim() : "";
-    if (!sessionName) {
-      if (!opts.silent) this.notify(L2.emptyName);
-      return Promise.resolve({ saved: false, created: false, overwritten: false, sessionId: null, name: sessionName });
-    }
-    const previousActiveId = this.data.activeSessionId || null;
-    if (this.isAutoSaveOnSwitchEnabled()) this.captureActiveSessionLayoutIfAutoSave();
-    const currentLayout = this.getCurrentWorkspaceLayout();
-    const existing = findSessionByName(this.data, sessionName);
-    let session;
-    let created = false;
-    let overwritten = false;
-    let changed = true;
-    if (existing) {
-      session = existing;
-      changed = !this.layoutsEqualStructural(session.layout, currentLayout);
-      if (!(this.isAutoSaveOnSwitchEnabled() && session.id === previousActiveId)) {
-        this.pushLayoutToHistory(session);
-      }
-      session.layout = currentLayout;
-      session.modified = Date.now();
-      this.data.activeSessionId = session.id;
-      const preferredGroupId = this.chooseSessionGroupForView(session.id);
-      if (typeof preferredGroupId !== "undefined") this.data.activeGroupId = preferredGroupId;
-      overwritten = true;
-    } else {
-      const id2 = generateId();
-      session = this.createSessionRecord(id2, sessionName, currentLayout);
-      this.insertSessionAndActivate(session);
-      created = true;
-    }
-    this.updateStatusBar();
-    this.syncSessionCommands();
-    return this.persistData().then(() => {
-      if (!opts.silent) this.notify(L2.savedAs(sessionName));
-      return { saved: true, created, overwritten, changed, sessionId: session.id, name: sessionName };
-    });
-  }
   chooseSessionGroupForView(sessionId) {
     if (!this.isGroupFeatureEnabled()) return void 0;
     const data = this.data;
@@ -11404,300 +11023,6 @@ var SessionService = class {
     }
     return validGroupIds[0];
   }
-  reloadCurrentSessionWithoutSaving(options) {
-    const L2 = L;
-    const opts = options || {};
-    const session = this.getActiveSession();
-    if (!session) {
-      if (!opts.silent) this.notify(L2.noSession);
-      return Promise.resolve(false);
-    }
-    const applyLayout = session.layout ? this.applyWorkspaceLayout(session.layout) : Promise.resolve();
-    const name = session.name;
-    return applyLayout.then(() => {
-      if (!opts.silent) this.notify(L2.reloadedSession(name));
-      return true;
-    }).catch(() => false);
-  }
-  captureActiveSessionLayoutIfAutoSave() {
-    const current = this.getActiveSession();
-    if (!current || !this.isAutoSaveOnSwitchEnabled()) return;
-    this.pushLayoutToHistory(current);
-    current.layout = this.getCurrentWorkspaceLayout();
-    current.modified = Date.now();
-  }
-  // ========================================================================
-  // session-switching.js
-  // ========================================================================
-  clearSessionSwitchNotice() {
-    if (!this.sessionSwitchNotice) return;
-    this.sessionSwitchNotice.hide();
-    this.sessionSwitchNotice = null;
-  }
-  showSessionSwitchNotice(sessionName, options) {
-    const opts = options || {};
-    const durationMs = typeof opts.durationMs === "number" ? opts.durationMs : SESSION_SWITCH_NOTICE_DURATION_MS;
-    this.clearSessionSwitchNotice();
-    this.notify(L.loaded(sessionName));
-    void durationMs;
-  }
-  getRelativeSwitchContext(offset) {
-    const ordered = this.getOrderedSessions();
-    if (ordered.length === 0) {
-      return { ordered, currentIndex: -1, targetIndex: 0, isEmpty: true };
-    }
-    const currentIndex = this.findActiveSessionIndex(ordered);
-    if (currentIndex === -1) return null;
-    return {
-      ordered,
-      currentIndex,
-      targetIndex: (currentIndex + offset + ordered.length) % ordered.length,
-      isEmpty: false
-    };
-  }
-  switchSessionAtOrderedIndex(ordered, index, options) {
-    const opts = options || {};
-    if (!ordered || index < 0 || index >= ordered.length) return Promise.resolve(false);
-    if (opts.overlayMode === "preview") {
-      this.showSwitchPreviewOverlay(ordered, index, opts.viewGroupId);
-    } else if (opts.overlayMode === "feedback") {
-      this.showSwitchFeedbackOverlay(ordered, index, opts.viewGroupId, opts.overlayOptions);
-    }
-    if (!ordered[index]) return Promise.resolve(false);
-    if (ordered[index].id === this.data.activeSessionId) {
-      if (opts.noticeMode === "replace") {
-        this.showSessionSwitchNotice(ordered[index].name, { durationMs: opts.switchNoticeDurationMs });
-      }
-      return Promise.resolve(false);
-    }
-    return this.switchSession(ordered[index].id, {
-      silent: opts.silent !== false,
-      switchNoticeMode: opts.noticeMode,
-      switchNoticeDurationMs: opts.switchNoticeDurationMs
-    });
-  }
-  switchToIndex(index) {
-    const ordered = this.getOrderedSessions();
-    return this.switchSessionAtOrderedIndex(ordered, index, { overlayMode: "feedback", silent: true });
-  }
-  switchSessionByIdFromCommand(sessionId) {
-    const ordered = this.getOrderedSessions();
-    const index = this.findSessionIndex(ordered, sessionId);
-    return this.switchSessionAtOrderedIndex(ordered, index, { overlayMode: "feedback", silent: true });
-  }
-  switchRelativeDirect(offset, options) {
-    const opts = options || {};
-    const context = this.getRelativeSwitchContext(offset);
-    if (!context) return Promise.resolve(false);
-    if (context.isEmpty) {
-      if (opts.overlayMode === "preview") {
-        this.showSwitchPreviewOverlay(context.ordered, 0, opts.viewGroupId);
-      } else if (opts.overlayMode === "feedback") {
-        this.showSwitchFeedbackOverlay(context.ordered, 0, opts.viewGroupId, opts.overlayOptions);
-      }
-      return Promise.resolve(false);
-    }
-    return this.switchSessionAtOrderedIndex(context.ordered, context.targetIndex, opts);
-  }
-  switchRelativeFromCommand(offset) {
-    const context = this.getRelativeSwitchContext(offset);
-    if (!context) return Promise.resolve(false);
-    if (context.isEmpty) {
-      this.showSwitchPreviewOverlay(context.ordered, 0);
-      return Promise.resolve(false);
-    }
-    const previewEnabled = offset > 0 ? this.data.previewNext : this.data.previewPrevious;
-    if (previewEnabled && !this.switchOverlayEl) {
-      this.showSwitchPreviewOverlay(context.ordered, context.currentIndex);
-      return Promise.resolve(false);
-    }
-    return this.switchSessionAtOrderedIndex(context.ordered, context.targetIndex, {
-      overlayMode: "preview",
-      silent: true
-    });
-  }
-  switchRelativeFromStatusBar(offset) {
-    return this.switchRelativeDirect(offset, { overlayMode: "none", noticeMode: "replace", silent: true });
-  }
-  switchRelativeFromScroll(offset) {
-    return this.switchRelativeDirect(offset, { overlayMode: "none", noticeMode: "replace", silent: true });
-  }
-  switchRelative(offset) {
-    return this.switchRelativeFromCommand(offset);
-  }
-  switchRelativeImmediate(offset, options) {
-    const opts = options || {};
-    return this.switchRelativeDirect(offset, {
-      overlayMode: opts.showOverlay === false ? "none" : "feedback",
-      overlayOptions: opts.overlayOptions,
-      silent: true
-    });
-  }
-  runSwitchRequest(request) {
-    this.isSwitchingSession = true;
-    this.switchLockAt = Date.now();
-    this.performSessionSwitch(request.targetId, request.options || {}).then((ok) => request.resolve(ok)).catch(() => request.resolve(false)).then(() => {
-      this.isSwitchingSession = false;
-      this.switchLockAt = 0;
-      if (!this.pendingSwitchRequest) return;
-      const next = this.pendingSwitchRequest;
-      this.pendingSwitchRequest = null;
-      this.runSwitchRequest(next);
-    });
-  }
-  switchSession(targetId, options) {
-    const opts = options || {};
-    const startupDelayMs = this.getStartupSettleRemainingMs();
-    if (startupDelayMs > 0) {
-      return new Promise((resolve) => {
-        setTimeout(() => {
-          this.switchSession(targetId, opts).then(resolve);
-        }, startupDelayMs);
-      });
-    }
-    if (this.isSwitchingSession) {
-      const lockAt = this.switchLockAt || 0;
-      const elapsed = lockAt ? Date.now() - lockAt : Number.MAX_SAFE_INTEGER;
-      const hasBlockingUi = this.hasBlockingSwitchUi();
-      if (!hasBlockingUi && elapsed > 5e3) {
-        this.isSwitchingSession = false;
-        this.switchLockAt = 0;
-        if (this.pendingSwitchRequest) {
-          this.pendingSwitchRequest.resolve(false);
-          this.pendingSwitchRequest = null;
-        }
-      }
-    }
-    if (!this.data.sessions[targetId]) return Promise.resolve(false);
-    if (targetId === this.data.activeSessionId && !this.isSwitchingSession) return Promise.resolve(false);
-    return new Promise((resolve) => {
-      const request = { targetId, options: opts, resolve };
-      if (this.isSwitchingSession) {
-        if (this.pendingSwitchRequest) this.pendingSwitchRequest.resolve(false);
-        this.pendingSwitchRequest = request;
-        return;
-      }
-      this.runSwitchRequest(request);
-    });
-  }
-  performSessionSwitch(targetId, options) {
-    const L2 = L;
-    const opts = options || {};
-    const target = this.data.sessions[targetId];
-    if (!target) return Promise.resolve(false);
-    if (target.id === this.data.activeSessionId) return Promise.resolve(false);
-    const performSwitch = (skipCurrentSave) => {
-      const current = this.getActiveSession();
-      if (current && !skipCurrentSave) {
-        this.pushLayoutToHistory(current);
-        current.layout = this.getCurrentWorkspaceLayout();
-        current.modified = Date.now();
-      }
-      this.data.activeSessionId = targetId;
-      const bounds = normalizeWindowBounds(target.windowBounds);
-      if (bounds) this.restoreWindowBounds(bounds);
-      const applyLayout = target.layout ? this.applyWorkspaceLayout(target.layout) : Promise.resolve();
-      return applyLayout.then(() => {
-        this.updateStatusBar();
-        return this.persistData();
-      }).then(() => {
-        if (opts.switchNoticeMode === "replace") {
-          this.showSessionSwitchNotice(target.name, { durationMs: opts.switchNoticeDurationMs });
-        } else if (!opts.silent) {
-          this.notify(L2.loaded(target.name));
-        }
-        return true;
-      });
-    };
-    const autoSaveOnSwitch = this.isAutoSaveOnSwitchEnabled();
-    const shouldWarn = !autoSaveOnSwitch && !opts.skipUnsavedWarning && this.isWarnOnUnsavedSwitchEnabled() && this.isActiveSessionDirty();
-    if (shouldWarn) {
-      return new Promise((resolve) => {
-        this.openUnsavedSwitchModal(
-          L2.confirmUnsavedSwitch(target.name),
-          () => {
-            this.saveActiveSession({ silent: true, touchModified: true }).then(() => performSwitch(true)).then((ok) => resolve(ok)).catch(() => resolve(false));
-          },
-          () => {
-            performSwitch(true).then((ok) => resolve(ok)).catch(() => resolve(false));
-          },
-          () => resolve(false)
-        );
-      });
-    }
-    return performSwitch(!autoSaveOnSwitch);
-  }
-  // ========================================================================
-  // session-startup.js
-  // ========================================================================
-  setStartupSettleDeadline(deadlineMs) {
-    const nextDeadline = typeof deadlineMs === "number" ? deadlineMs : 0;
-    if (this.startupSettleTimer) {
-      clearTimeout(this.startupSettleTimer);
-      this.startupSettleTimer = null;
-    }
-    if (nextDeadline <= Date.now()) {
-      this.startupSettleStartedAt = 0;
-      this.startupSettleUntil = 0;
-      return 0;
-    }
-    this.startupSettleUntil = nextDeadline;
-    this.startupSettleTimer = setTimeout(() => {
-      this.startupSettleStartedAt = 0;
-      this.startupSettleUntil = 0;
-      this.startupSettleTimer = null;
-    }, nextDeadline - Date.now());
-    return this.startupSettleUntil;
-  }
-  startStartupSettleWindow(durationMs) {
-    const startedAt = Date.now();
-    const duration = typeof durationMs === "number" && durationMs > 0 ? durationMs : STARTUP_SETTLE_MS;
-    this.startupSettleStartedAt = startedAt;
-    return this.setStartupSettleDeadline(startedAt + duration);
-  }
-  getStartupSettleRemainingMs() {
-    const remaining = (this.startupSettleUntil || 0) - Date.now();
-    return remaining > 0 ? remaining : 0;
-  }
-  isStartupSettling() {
-    return this.getStartupSettleRemainingMs() > 0;
-  }
-  noteStartupLayoutChange() {
-    if (!this.isStartupSettling()) return;
-    const startedAt = this.startupSettleStartedAt || Date.now();
-    const maxDeadline = startedAt + STARTUP_SETTLE_MAX_MS;
-    const nextDeadline = Math.min(maxDeadline, Date.now() + STARTUP_LAYOUT_CHANGE_SETTLE_MS);
-    if (nextDeadline <= (this.startupSettleUntil || 0)) return;
-    this.setStartupSettleDeadline(nextDeadline);
-    void this.scheduleStartupFlush();
-  }
-  scheduleStartupFlush() {
-    if (this.startupFlushTimer) {
-      clearTimeout(this.startupFlushTimer);
-      this.startupFlushTimer = null;
-    }
-    if (!this.isAutoSaveOnSwitchEnabled()) return Promise.resolve(false);
-    const delayMs = this.getStartupSettleRemainingMs();
-    if (delayMs <= 0) return Promise.resolve(this.flushOnStartup()).then(() => true);
-    return new Promise((resolve) => {
-      this.startupFlushTimer = setTimeout(() => {
-        this.startupFlushTimer = null;
-        resolve(Promise.resolve(this.flushOnStartup()).then(() => true));
-      }, delayMs);
-    });
-  }
-  flushOnStartup() {
-    if (!this.isAutoSaveOnSwitchEnabled()) return;
-    const session = this.getActiveSession();
-    if (!session) return;
-    this.pushLayoutToHistory(session);
-    session.layout = this.getCurrentWorkspaceLayout();
-    session.modified = Date.now();
-    return this.persistData();
-  }
-  // ========================================================================
-  // groups.js
-  // ========================================================================
   isGroupFeatureEnabled() {
     return this.data.groupFeatureEnabled !== false;
   }
@@ -12038,9 +11363,1020 @@ var SessionService = class {
     }
     return result;
   }
-  // ========================================================================
-  // session-commands.js
-  // ========================================================================
+};
+
+// src/core/session/session-settings.ts
+var bool = (value) => !!value;
+var color = (value) => typeof value === "string" ? value : "";
+var textOr = (fallback) => (value) => value || fallback;
+var numberOr = (fallback) => (value) => Number(value) || fallback;
+var SETTINGS = {
+  warnOnUnsavedSwitch: bool,
+  highlightUnsavedSessionChanges: bool,
+  confirmQuickActions: bool,
+  confirmDeleteByHotkey: bool,
+  restoreSidebars: bool,
+  macMenuBarEnabled: bool,
+  showActiveSwitchCommand: bool,
+  numberedSwitchCommands: bool,
+  previewNext: bool,
+  previewPrevious: bool,
+  showFilterInput: bool,
+  versionHistoryEnabled: bool,
+  versionHistoryConfirmRestore: bool,
+  versionHistorySnapshotInterval: (value) => parseInt(String(value), 10),
+  overlayDefaultFocus: textOr("current-session"),
+  statusBarModScrollSwitch: bool,
+  statusBarScrollInvert: bool,
+  statusBarScrollPreset: textOr("trackpad"),
+  statusBarScrollModifierMode: textOr("none"),
+  statusBarScrollThreshold: numberOr(30),
+  statusBarScrollCooldownMs: numberOr(500),
+  statusBarScrollResetMs: numberOr(250),
+  // Colours are one value per theme; empty means the theme (or system) default.
+  statusBarNameColorLight: color,
+  statusBarNameColorDark: color,
+  menuBarNameColorLight: color,
+  menuBarNameColorDark: color,
+  unsavedHighlightColorLight: color,
+  unsavedHighlightColorDark: color
+};
+var SessionSettings = class extends SessionGroups {
+  constructor() {
+    super(...arguments);
+    /** What else must happen when a setting changes. */
+    this.settingEffects = {
+      highlightUnsavedSessionChanges: () => this.updateStatusBar(),
+      numberedSwitchCommands: () => this.syncSessionCommands(),
+      versionHistoryEnabled: () => {
+        if (this.data.versionHistoryEnabled) this.startHistorySnapshotTimer();
+        else this.stopHistorySnapshotTimer();
+      },
+      versionHistorySnapshotInterval: () => this.startHistorySnapshotTimer()
+    };
+  }
+  setSetting(key, value, options) {
+    var _a, _b;
+    this.data[key] = SETTINGS[key](value);
+    (_b = (_a = this.settingEffects)[key]) == null ? void 0 : _b.call(_a);
+    return this.persistIfNeeded(options);
+  }
+  getRibbonHiddenItems(sessionId) {
+    var _a;
+    const session = this.data.sessions[sessionId];
+    const ribbon = (_a = session == null ? void 0 : session.layout) == null ? void 0 : _a["left-ribbon"];
+    return ribbon && ribbon.hiddenItems ? { ...ribbon.hiddenItems } : null;
+  }
+  /**
+   * Replicate `sourceSessionId`'s ribbon visibility onto every other
+   * existing session, and remember it as the canonical snapshot new
+   * sessions pick up when `ribbonSyncToFutureSessions` is enabled.
+   */
+  syncRibbonFromSession(sourceSessionId) {
+    const hiddenItems = this.getRibbonHiddenItems(sourceSessionId);
+    if (!hiddenItems) return Promise.resolve(false);
+    for (const id2 of Object.keys(this.data.sessions)) {
+      if (id2 === sourceSessionId) continue;
+      const session = this.data.sessions[id2];
+      const layout = session.layout ? cloneLayout(session.layout) : {};
+      layout["left-ribbon"] = { hiddenItems: { ...hiddenItems } };
+      session.layout = layout;
+      session.modified = Date.now();
+    }
+    this.data.syncedRibbonHiddenItems = { ...hiddenItems };
+    return this.persistData().then(() => true);
+  }
+  setRibbonSyncToFutureSessions(enabled) {
+    this.data.ribbonSyncToFutureSessions = enabled;
+    return this.persistData().then(() => true);
+  }
+  applyRibbonSyncToNewLayout(layout) {
+    if (!this.data.ribbonSyncToFutureSessions || !this.data.syncedRibbonHiddenItems) return layout;
+    const next = layout ? cloneLayout(layout) : {};
+    next["left-ribbon"] = { hiddenItems: { ...this.data.syncedRibbonHiddenItems } };
+    return next;
+  }
+  /** Lock (or re-pin while locked) to `hiddenItems`, the live ribbon in order. */
+  lockRibbon(hiddenItems) {
+    const pinned = cloneHiddenItems(hiddenItems);
+    if (Object.keys(pinned).length === 0) return Promise.resolve(false);
+    this.data.ribbonLock = { enabled: true, hiddenItems: pinned, modified: Date.now() };
+    this.data.ribbonLockAnnouncedIds = [];
+    this.updateStatusBar();
+    return this.persistData().then(() => true);
+  }
+  unlockRibbon() {
+    const lock = this.getRibbonLock();
+    if (!lock || !lock.enabled) return Promise.resolve(false);
+    this.data.ribbonLock = { enabled: false, hiddenItems: lock.hiddenItems, modified: Date.now() };
+    this.updateStatusBar();
+    return this.persistData().then(() => true);
+  }
+  isRibbonLockUnknownHidden() {
+    return this.data.ribbonLockUnknownItems !== "shown";
+  }
+  setRibbonLockUnknownItems(value, options) {
+    this.data.ribbonLockUnknownItems = value === "shown" ? "shown" : "hidden";
+    return this.persistIfNeeded(options);
+  }
+  /** Of `ids`, the ones not yet announced; records them as announced. */
+  takeUnannouncedRibbonIds(ids) {
+    const announced = Array.isArray(this.data.ribbonLockAnnouncedIds) ? this.data.ribbonLockAnnouncedIds : [];
+    const fresh = ids.filter((id2) => announced.indexOf(id2) === -1);
+    if (fresh.length === 0) return [];
+    this.data.ribbonLockAnnouncedIds = announced.concat(fresh);
+    void this.persistData();
+    return fresh;
+  }
+  getWindowRestoreMode() {
+    return normalizeWindowRestoreMode(this.data.windowRestoreMode);
+  }
+  setWindowRestoreMode(value, options) {
+    this.data.windowRestoreMode = normalizeWindowRestoreMode(value);
+    return this.persistIfNeeded(options);
+  }
+  pinWindowBounds(sessionId, bounds) {
+    const session = this.data.sessions[sessionId];
+    const clean = normalizeWindowBounds(bounds);
+    if (!session || !clean) return Promise.resolve(false);
+    session.windowBounds = clean;
+    session.modified = Date.now();
+    return this.persistData().then(() => true);
+  }
+  clearWindowBounds(sessionId) {
+    const session = this.data.sessions[sessionId];
+    if (!session || !session.windowBounds) return Promise.resolve(false);
+    delete session.windowBounds;
+    session.modified = Date.now();
+    return this.persistData().then(() => true);
+  }
+  setLanguageSetting(value, options) {
+    this.data.language = value || "auto";
+    resolveLocale(this.data.language);
+    return this.persistIfNeeded(options);
+  }
+  setStatusBarAction(slotKey, actionId, options) {
+    if (!this.data.statusBarActions) {
+      this.data.statusBarActions = Object.assign({}, DEFAULT_DATA.statusBarActions);
+    }
+    this.data.statusBarActions[slotKey] = actionId;
+    return this.persistIfNeeded(options);
+  }
+};
+
+// src/core/session/session-store.ts
+var SessionStore = class extends SessionSettings {
+  mergeVisibleSessionOrder(visibleOrder) {
+    const fullOrder = Array.isArray(this.data.sessionOrder) ? this.data.sessionOrder : [];
+    const visible = Array.isArray(visibleOrder) ? visibleOrder : [];
+    const visibleSet = {};
+    for (const id2 of visible) visibleSet[id2] = true;
+    let visibleIdx = 0;
+    const merged = [];
+    for (const id2 of fullOrder) {
+      if (visibleSet[id2]) merged.push(visible[visibleIdx++]);
+      else merged.push(id2);
+    }
+    while (visibleIdx < visible.length) merged.push(visible[visibleIdx++]);
+    return merged;
+  }
+  setSessionOrderFromVisible(visibleOrder, options) {
+    const prev = Array.isArray(this.data.sessionOrder) ? this.data.sessionOrder : [];
+    const merged = this.mergeVisibleSessionOrder(visibleOrder);
+    let changed = prev.length !== merged.length;
+    if (!changed) {
+      for (let i = 0; i < prev.length; i++) {
+        if (prev[i] !== merged[i]) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    this.data.sessionOrder = merged;
+    if (changed) this.data.sessionOrderModified = Date.now();
+    if (!(options && options.syncCommands === false)) this.syncSessionCommands();
+    if (options && options.persist === false) return Promise.resolve(changed);
+    if (!changed) return Promise.resolve(false);
+    return this.persistData().then(() => true);
+  }
+  /**
+   * Move a session one block-neighbour up or down in the saved session order.
+   * `visibleIds` is the block the view shows (e.g. one group's sessions), so
+   * the session swaps places with its visible neighbour and every session
+   * outside the block keeps its slot. Returns false at either end.
+   */
+  moveSessionInOrder(sessionId, offset, visibleIds) {
+    const visible = visibleIds.filter((id2) => !!this.data.sessions[id2]);
+    const from = visible.indexOf(sessionId);
+    const to = from + offset;
+    if (from === -1 || offset === 0 || to < 0 || to >= visible.length) return Promise.resolve(false);
+    this.syncSessionOrder();
+    visible.splice(from, 1);
+    visible.splice(to, 0, sessionId);
+    return this.setSessionOrderFromVisible(visible).then((changed) => {
+      if (changed) this.updateStatusBar();
+      return changed;
+    });
+  }
+  /** Reset the saved session order to A–Z by name. */
+  sortSessionsByName() {
+    const sessions = this.data.sessions;
+    this.syncSessionOrder();
+    const sorted = this.data.sessionOrder.slice().sort((a, b) => sessions[a].name.localeCompare(sessions[b].name));
+    return this.setSessionOrderFromVisible(sorted);
+  }
+  isSessionNameTaken(name, excludeSessionId) {
+    const sessions = this.data.sessions || {};
+    for (const id2 of Object.keys(sessions)) {
+      if (excludeSessionId && id2 === excludeSessionId) continue;
+      if (!sessions[id2]) continue;
+      if (sessions[id2].name === name) return true;
+    }
+    return false;
+  }
+  createSessionValidated(name, options) {
+    const L2 = L;
+    const opts = options || {};
+    const rawName = typeof name === "string" ? name : "";
+    let finalName = rawName.trim();
+    if (!finalName) {
+      if (rawName.length > 0) {
+        if (opts.notify !== false) this.notify(L2.emptyName);
+        return Promise.resolve({ created: false, reason: "empty", name: "", sessionId: null });
+      }
+      finalName = this.getNextSessionName();
+    }
+    if (this.isSessionNameTaken(finalName)) {
+      if (opts.notify !== false) this.notify(L2.duplicateName);
+      return Promise.resolve({ created: false, reason: "duplicate", name: finalName, sessionId: null });
+    }
+    if (this.refuseWhileLayoutInFlux(opts.notify === false)) {
+      return Promise.resolve({ created: false, reason: "switching", name: finalName, sessionId: null });
+    }
+    return this.createSession(finalName).then(() => ({
+      created: true,
+      reason: "",
+      name: finalName,
+      sessionId: this.data.activeSessionId
+    }));
+  }
+  createSessionForViewedGroup(name, viewedGroupId, options) {
+    const groupsEnabled = this.isGroupFeatureEnabled();
+    const targetGroupId = groupsEnabled ? viewedGroupId || null : null;
+    const beforeActiveGroupId = groupsEnabled ? this.data.activeGroupId || null : null;
+    return this.createSessionValidated(name, options).then((result) => {
+      const res = result;
+      if (!res || !res.created) return res;
+      if (!groupsEnabled) {
+        res.viewGroupId = null;
+        return res;
+      }
+      const createdSessionId = res.sessionId;
+      if (targetGroupId && targetGroupId !== beforeActiveGroupId) {
+        return this.moveSessionToGroupExclusive(createdSessionId, targetGroupId).then(
+          () => this.resolveGroupSelection(targetGroupId).then((selection) => {
+            res.viewGroupId = selection.resolvedGroupId || null;
+            return res;
+          })
+        );
+      }
+      res.viewGroupId = this.data.activeGroupId || null;
+      return res;
+    });
+  }
+  renameSessionById(sessionId, newName, options) {
+    const L2 = L;
+    const opts = options || {};
+    const session = this.data.sessions[sessionId];
+    if (!session) return Promise.resolve(false);
+    const normalized = typeof newName === "string" ? newName.trim() : "";
+    if (!normalized) {
+      if (opts.notify !== false) this.notify(L2.emptyName);
+      return Promise.resolve(false);
+    }
+    if (normalized === session.name) return Promise.resolve(false);
+    if (this.isSessionNameTaken(normalized, sessionId)) {
+      if (opts.notify !== false) this.notify(L2.duplicateName);
+      return Promise.resolve(false);
+    }
+    const oldName = session.name;
+    session.name = normalized;
+    session.modified = Date.now();
+    this.updateStatusBar();
+    this.syncSessionCommands();
+    return this.persistData().then(() => {
+      if (opts.notify !== false) this.notify(L2.renamed(oldName, normalized));
+      return true;
+    });
+  }
+  getDefaultSessionName() {
+    return L.defaultSessionName;
+  }
+  getAutoSessionName(n) {
+    return L.sessionAutoName(n);
+  }
+  insertSessionAndActivate(session) {
+    this.data.sessions[session.id] = session;
+    this.data.sessionOrder.push(session.id);
+    this.data.activeSessionId = session.id;
+    this.attachSessionToActiveGroup(session.id);
+  }
+  createSessionRecord(id2, name, layout, options) {
+    const opts = options || {};
+    const record = {
+      id: id2,
+      name,
+      modified: typeof opts.modified === "number" ? opts.modified : Date.now(),
+      layout: layout != null ? layout : void 0
+    };
+    if (opts.isDefault) record.isDefault = true;
+    return record;
+  }
+  createSession(name) {
+    const id2 = generateId();
+    const layout = this.applyRibbonSyncToNewLayout(this.getCurrentWorkspaceLayout());
+    this.insertSessionAndActivate(this.createSessionRecord(id2, name, layout));
+    this.updateStatusBar();
+    this.syncSessionCommands();
+    return this.persistData();
+  }
+  /** Drop a session and its memberships from the data; no persist, no UI refresh. */
+  removeSessionRecord(sessionId) {
+    delete this.data.sessions[sessionId];
+    this.data.deletedSessions = recordSessionTombstone(this.data.deletedSessions, sessionId, Date.now());
+    this.data.sessionOrder = this.data.sessionOrder.filter((id2) => id2 !== sessionId);
+    if (this.data.sessionGroups) delete this.data.sessionGroups[sessionId];
+  }
+  async deleteSession(sessionId) {
+    const canDelete = () => !!this.data.sessions[sessionId] && Object.keys(this.data.sessions).length > 1;
+    if (!canDelete()) return false;
+    if (this.data.activeSessionId === sessionId) {
+      if (this.refuseWhileLayoutInFlux()) return false;
+      const order = this.data.sessionOrder;
+      const rest = order.filter((id2) => id2 !== sessionId && !!this.data.sessions[id2]);
+      const nextId = rest[Math.min(Math.max(order.indexOf(sessionId), 0), rest.length - 1)] || Object.keys(this.data.sessions).filter((id2) => id2 !== sessionId)[0];
+      const next = this.data.sessions[nextId];
+      try {
+        await this.applyWorkspaceLayout(next.layout);
+      } catch (error) {
+        this.reportLayoutFailure(next.name, error);
+        this.updateStatusBar();
+        return false;
+      }
+      if (!canDelete()) return false;
+      if (this.data.activeSessionId === sessionId) {
+        this.data.activeSessionId = this.data.sessions[nextId] ? nextId : null;
+      }
+    }
+    this.removeSessionRecord(sessionId);
+    if (!this.data.activeSessionId) this.data.activeSessionId = Object.keys(this.data.sessions)[0];
+    this.updateStatusBar();
+    this.syncSessionCommands();
+    await this.persistData();
+    return true;
+  }
+  /** Delete every session but the active one, in a single persist. */
+  async deleteAllInactiveSessions() {
+    var _a, _b, _c;
+    const all = Object.keys(this.data.sessions || {});
+    const keepId = (_c = (_b = (_a = this.getActiveSession()) == null ? void 0 : _a.id) != null ? _b : this.data.sessionOrder.filter((id2) => !!this.data.sessions[id2])[0]) != null ? _c : all[0];
+    const ids = all.filter((id2) => id2 !== keepId);
+    if (ids.length === 0) return 0;
+    for (const id2 of ids) this.removeSessionRecord(id2);
+    this.data.activeSessionId = keepId;
+    this.updateStatusBar();
+    this.syncSessionCommands();
+    await this.persistData();
+    return ids.length;
+  }
+  getNextSessionName() {
+    const sessions = this.data.sessions;
+    const existing = {};
+    for (const key of Object.keys(sessions)) existing[sessions[key].name] = true;
+    let n = 1;
+    while (existing[this.getAutoSessionName(n)]) n++;
+    return this.getAutoSessionName(n);
+  }
+  resetSessionsToDefault() {
+    const id2 = generateId();
+    this.hideSwitchOverlay();
+    for (const oldId of Object.keys(this.data.sessions)) this.removeSessionRecord(oldId);
+    this.data.sessionOrder = [];
+    this.data.activeSessionId = null;
+    this.data.groups = {};
+    this.data.groupOrder = [];
+    this.data.sessionGroups = {};
+    this.data.activeGroupId = null;
+    this.data.sessions[id2] = this.createSessionRecord(
+      id2,
+      this.getDefaultSessionName(),
+      this.getCurrentWorkspaceLayout(),
+      { isDefault: true }
+    );
+    this.data.sessionOrder.push(id2);
+    this.data.activeSessionId = id2;
+    this.updateStatusBar();
+    this.syncSessionCommands();
+    return this.persistData();
+  }
+  createEmptySession() {
+    var _a, _b;
+    if (this.refuseWhileLayoutInFlux()) return Promise.resolve(void 0);
+    const L2 = L;
+    const name = this.getNextSessionName();
+    this.captureActiveSessionLayoutIfAutoSave();
+    const id2 = generateId();
+    const session = this.createSessionRecord(id2, name, null);
+    this.insertSessionAndActivate(session);
+    const leaves = [];
+    (_b = (_a = this.app.workspace).iterateRootLeaves) == null ? void 0 : _b.call(_a, (leaf) => leaves.push(leaf));
+    for (const leaf of leaves) leaf.detach();
+    session.layout = this.applyRibbonSyncToNewLayout(this.getCurrentWorkspaceLayout());
+    this.updateStatusBar();
+    this.syncSessionCommands();
+    this.notify(L2.created(name));
+    return this.persistData();
+  }
+  duplicateCurrentSession() {
+    if (this.refuseWhileLayoutInFlux()) return Promise.resolve(void 0);
+    const L2 = L;
+    const name = this.getNextSessionName();
+    this.captureActiveSessionLayoutIfAutoSave();
+    const id2 = generateId();
+    const layout = this.applyRibbonSyncToNewLayout(this.getCurrentWorkspaceLayout());
+    this.insertSessionAndActivate(this.createSessionRecord(id2, name, layout));
+    this.updateStatusBar();
+    this.syncSessionCommands();
+    this.notify(L2.duplicated(name));
+    return this.persistData();
+  }
+  /** Duplicate an arbitrary session by ID (does NOT switch to the copy). */
+  duplicateSession(sessionId) {
+    const L2 = L;
+    const source = this.data.sessions[sessionId];
+    if (!source) return Promise.resolve(void 0);
+    const name = this.getNextSessionName();
+    const newId = generateId();
+    const layout = this.applyRibbonSyncToNewLayout(cloneLayout(source.layout));
+    this.data.sessions[newId] = this.createSessionRecord(newId, name, layout);
+    if (source.windowBounds) this.data.sessions[newId].windowBounds = { ...source.windowBounds };
+    this.data.sessionOrder.push(newId);
+    const groups = (this.data.sessionGroups || {})[sessionId];
+    if (groups && groups.length > 0) {
+      if (!this.data.sessionGroups) this.data.sessionGroups = {};
+      this.data.sessionGroups[newId] = groups.slice();
+    }
+    this.syncSessionCommands();
+    this.notify(L2.duplicated(name));
+    return this.persistData();
+  }
+  ensureDefaultSession() {
+    const hasDefault = Object.values(this.data.sessions).some((s) => s.isDefault);
+    if (hasDefault) return;
+    const id2 = generateId();
+    this.data.sessions[id2] = this.createSessionRecord(
+      id2,
+      this.getDefaultSessionName(),
+      this.getCurrentWorkspaceLayout(),
+      { isDefault: true }
+    );
+    this.data.sessionOrder.unshift(id2);
+    this.data.activeSessionId = id2;
+    this.updateStatusBar();
+    this.syncSessionCommands();
+    void this.persistData();
+  }
+  captureActiveSessionLayoutIfAutoSave() {
+    const current = this.getActiveSession();
+    if (!current || !this.isAutoSaveOnSwitchEnabled()) return;
+    this.pushLayoutToHistory(current);
+    current.layout = this.getCurrentWorkspaceLayout();
+    current.modified = Date.now();
+  }
+  /** The portable file content for one workspace, or null if it has no saved layout. */
+  exportSession(sessionId) {
+    const session = this.data.sessions[sessionId];
+    if (!session || !session.layout) return null;
+    return { fileName: exportFileName(session.name), content: serializeWorkspace(session) };
+  }
+  /**
+   * Add the workspace in an export file as a new session (never replacing one)
+   * without switching to it. Returns its name, or null if the file is not valid.
+   */
+  async importSession(content) {
+    const imported = parseWorkspace(content);
+    if (!imported) return null;
+    let name = imported.name;
+    for (let n = 2; this.isSessionNameTaken(name); n++) name = `${imported.name} (${n})`;
+    const id2 = generateId();
+    const session = this.createSessionRecord(id2, name, this.applyRibbonSyncToNewLayout(imported.layout));
+    if (imported.windowBounds) session.windowBounds = imported.windowBounds;
+    this.data.sessions[id2] = session;
+    this.data.sessionOrder.push(id2);
+    this.attachSessionToActiveGroup(id2);
+    this.syncSessionCommands();
+    await this.persistData();
+    return name;
+  }
+};
+
+// src/core/session/session-deps.ts
+var NO_SWITCH_OVERLAY = {
+  hasSwitchOverlay: () => false,
+  hideSwitchOverlay: () => {
+  },
+  hideSearchOverlay: () => {
+  },
+  showSwitchPreviewOverlay: () => {
+  },
+  showSwitchFeedbackOverlay: () => {
+  }
+};
+
+// src/core/session-service.ts
+var SESSION_SWITCH_NOTICE_DURATION_MS = 1200;
+var STARTUP_SETTLE_MS = 1200;
+var STARTUP_LAYOUT_CHANGE_SETTLE_MS = 400;
+var STARTUP_SETTLE_MAX_MS = 5e3;
+function findSessionByName(data, name) {
+  const sessions = data && data.sessions || {};
+  for (const key of Object.keys(sessions)) {
+    if (sessions[key] && sessions[key].name === name) return sessions[key];
+  }
+  return null;
+}
+var SessionService = class extends SessionStore {
+  constructor() {
+    super(...arguments);
+    /** Identifies the latest switch; an older chain that settles late is ignored. */
+    this.switchToken = 0;
+    this.disposed = false;
+    /** Switches waiting for the startup settle window to end. */
+    this.deferredSwitches = /* @__PURE__ */ new Map();
+    this.pendingSwitchRequest = null;
+    this.startupSettleStartedAt = 0;
+    this.startupSettleUntil = 0;
+    this.startupSettleTimer = null;
+    this.startupFlushTimer = null;
+    this.switchOverlayEl = null;
+    this.sessionSwitchNotice = null;
+    // Public so the shell and tests can inspect the currently registered dynamic
+    // switch-command ids (mirrors the reference plugin's field of the same name).
+    this._dynamicSessionCommandIds = [];
+  }
+  isWarnOnUnsavedSwitchEnabled() {
+    return this.data.warnOnUnsavedSwitch !== false;
+  }
+  isUnsavedStatusBarHighlightEnabled() {
+    return this.data.highlightUnsavedSessionChanges !== false;
+  }
+  isActiveSessionDirty() {
+    const session = this.getActiveSession();
+    if (!session) return false;
+    let currentLayout;
+    try {
+      currentLayout = this.getCurrentWorkspaceLayout();
+    } catch (e) {
+      return false;
+    }
+    return !this.layoutsEqualStructural(session.layout, currentLayout);
+  }
+  shouldShowUnsavedStatusBarHighlight() {
+    return this.isUnsavedStatusBarHighlightEnabled() && !this.isAutoSaveOnSwitchEnabled() && this.isActiveSessionDirty();
+  }
+  setAutoSaveOnSwitch(enabled, options) {
+    const L2 = L;
+    const opts = options || {};
+    this.data.autoSaveOnSwitch = !!enabled;
+    const isOn = this.isAutoSaveOnSwitchEnabled();
+    if (isOn) this.startHistorySnapshotTimer();
+    else this.stopHistorySnapshotTimer();
+    this.updateStatusBar();
+    return this.persistData().then(() => {
+      if (opts.notify) this.notify(isOn ? L2.autoSaveEnabled : L2.autoSaveDisabled);
+      return isOn;
+    });
+  }
+  toggleAutoSaveOnSwitch(options) {
+    return this.setAutoSaveOnSwitch(!this.isAutoSaveOnSwitchEnabled(), options || {});
+  }
+  /** `beforeSwitch` is the switch flow's own save, made while it holds the lock. */
+  saveActiveSession(options) {
+    const L2 = L;
+    const opts = options || {};
+    if (!opts.beforeSwitch && this.refuseWhileLayoutInFlux(opts.silent)) return Promise.resolve(false);
+    const session = this.getActiveSession();
+    if (!session) {
+      if (!opts.silent) this.notify(L2.noSession);
+      return Promise.resolve(false);
+    }
+    if (!opts.silent && session.isDefault && session.name === this.getDefaultSessionName()) {
+      const doSave = async (name2) => {
+        const live = this.data.sessions[session.id];
+        if (!live || this.refuseWhileLayoutInFlux()) return false;
+        live.name = name2;
+        this.pushLayoutToHistory(live);
+        live.layout = this.getCurrentWorkspaceLayout();
+        live.modified = Date.now();
+        this.updateStatusBar();
+        this.syncSessionCommands();
+        await this.persistData();
+        this.notify(L2.savedSession(name2));
+        return true;
+      };
+      return new Promise((resolve) => {
+        this.promptSessionName({
+          title: L2.nameSessionTitle,
+          placeholder: L2.nameSessionPlaceholder,
+          buttonText: L2.saveInline,
+          skipButtonText: L2.saveWithoutNaming,
+          onSubmit: (newName) => resolve(doSave(newName)),
+          onSkip: () => resolve(doSave(session.name)),
+          onCancel: () => resolve(false)
+        });
+      });
+    }
+    const currentLayout = this.getCurrentWorkspaceLayout();
+    const changed = !this.layoutsEqualStructural(session.layout, currentLayout);
+    this.pushLayoutToHistory(session);
+    session.layout = currentLayout;
+    if (changed || opts.touchModified) session.modified = Date.now();
+    this.updateStatusBar();
+    const name = session.name;
+    return this.persistData().then(() => {
+      if (!opts.silent) this.notify(changed ? L2.savedSession(name) : L2.noChanges);
+      return changed;
+    });
+  }
+  /**
+   * Overwrite a session with the current layout. With `activate`, the target
+   * also becomes the active session: the window now shows exactly its layout,
+   * so the status bar should name it rather than the session we came from
+   * (whose own saved layout is left untouched).
+   */
+  overwriteSessionWithCurrentLayout(sessionId, options) {
+    const L2 = L;
+    const opts = options || {};
+    const session = this.data.sessions[sessionId];
+    if (!session) {
+      if (!opts.silent) this.notify(L2.noSession);
+      return Promise.resolve(false);
+    }
+    if (this.refuseWhileLayoutInFlux(opts.silent)) return Promise.resolve(false);
+    const currentLayout = this.getCurrentWorkspaceLayout();
+    const changed = !this.layoutsEqualStructural(session.layout, currentLayout);
+    this.pushLayoutToHistory(session);
+    session.layout = currentLayout;
+    if (changed || opts.touchModified) session.modified = Date.now();
+    if (opts.activate) this.data.activeSessionId = sessionId;
+    this.updateStatusBar();
+    return this.persistData().then(() => {
+      if (!opts.silent) {
+        this.notify(changed ? L2.savedCurrentLayoutToSession(session.name) : L2.noChanges);
+      }
+      return changed;
+    });
+  }
+  saveCurrentLayoutAsSessionName(name, options) {
+    const L2 = L;
+    const opts = options || {};
+    const sessionName = typeof name === "string" ? name.trim() : "";
+    if (!sessionName) {
+      if (!opts.silent) this.notify(L2.emptyName);
+      return Promise.resolve({ saved: false, created: false, overwritten: false, sessionId: null, name: sessionName });
+    }
+    if (this.refuseWhileLayoutInFlux(opts.silent)) {
+      return Promise.resolve({ saved: false, created: false, overwritten: false, sessionId: null, name: sessionName });
+    }
+    const previousActiveId = this.data.activeSessionId || null;
+    if (this.isAutoSaveOnSwitchEnabled()) this.captureActiveSessionLayoutIfAutoSave();
+    const currentLayout = this.getCurrentWorkspaceLayout();
+    const existing = findSessionByName(this.data, sessionName);
+    let session;
+    let created = false;
+    let overwritten = false;
+    let changed = true;
+    if (existing) {
+      session = existing;
+      changed = !this.layoutsEqualStructural(session.layout, currentLayout);
+      if (!(this.isAutoSaveOnSwitchEnabled() && session.id === previousActiveId)) {
+        this.pushLayoutToHistory(session);
+      }
+      session.layout = currentLayout;
+      session.modified = Date.now();
+      this.data.activeSessionId = session.id;
+      const preferredGroupId = this.chooseSessionGroupForView(session.id);
+      if (typeof preferredGroupId !== "undefined") this.data.activeGroupId = preferredGroupId;
+      overwritten = true;
+    } else {
+      const id2 = generateId();
+      session = this.createSessionRecord(id2, sessionName, currentLayout);
+      this.insertSessionAndActivate(session);
+      created = true;
+    }
+    this.updateStatusBar();
+    this.syncSessionCommands();
+    return this.persistData().then(() => {
+      if (!opts.silent) this.notify(L2.savedAs(sessionName));
+      return { saved: true, created, overwritten, changed, sessionId: session.id, name: sessionName };
+    });
+  }
+  async reloadCurrentSessionWithoutSaving(options) {
+    const L2 = L;
+    const opts = options || {};
+    const session = this.getActiveSession();
+    if (!session) {
+      if (!opts.silent) this.notify(L2.noSession);
+      return false;
+    }
+    if (this.refuseWhileLayoutInFlux(opts.silent)) return false;
+    const name = session.name;
+    try {
+      await this.applyWorkspaceLayout(session.layout);
+    } catch (error) {
+      this.reportLayoutFailure(name, error);
+      return false;
+    }
+    if (!opts.silent) this.notify(L2.reloadedSession(name));
+    return true;
+  }
+  clearSessionSwitchNotice() {
+    if (!this.sessionSwitchNotice) return;
+    this.sessionSwitchNotice.hide();
+    this.sessionSwitchNotice = null;
+  }
+  showSessionSwitchNotice(sessionName, options) {
+    const opts = options || {};
+    const durationMs = typeof opts.durationMs === "number" ? opts.durationMs : SESSION_SWITCH_NOTICE_DURATION_MS;
+    this.clearSessionSwitchNotice();
+    this.sessionSwitchNotice = this.showTimedNotice(L.loaded(sessionName), durationMs);
+  }
+  getRelativeSwitchContext(offset) {
+    const ordered = this.getOrderedSessions();
+    if (ordered.length === 0) {
+      return { ordered, currentIndex: -1, targetIndex: 0, isEmpty: true };
+    }
+    const currentIndex = this.findActiveSessionIndex(ordered);
+    if (currentIndex === -1) return null;
+    return {
+      ordered,
+      currentIndex,
+      targetIndex: (currentIndex + offset + ordered.length) % ordered.length,
+      isEmpty: false
+    };
+  }
+  switchSessionAtOrderedIndex(ordered, index, options) {
+    const opts = options || {};
+    if (!ordered || index < 0 || index >= ordered.length) return Promise.resolve(false);
+    if (opts.overlayMode === "preview") {
+      this.showSwitchPreviewOverlay(ordered, index, opts.viewGroupId);
+    } else if (opts.overlayMode === "feedback") {
+      this.showSwitchFeedbackOverlay(ordered, index, opts.viewGroupId, opts.overlayOptions);
+    }
+    if (!ordered[index]) return Promise.resolve(false);
+    if (ordered[index].id === this.data.activeSessionId) {
+      if (opts.noticeMode === "replace") {
+        this.showSessionSwitchNotice(ordered[index].name, { durationMs: opts.switchNoticeDurationMs });
+      }
+      return Promise.resolve(false);
+    }
+    return this.switchSession(ordered[index].id, {
+      silent: opts.silent !== false,
+      switchNoticeMode: opts.noticeMode,
+      switchNoticeDurationMs: opts.switchNoticeDurationMs
+    });
+  }
+  switchToIndex(index) {
+    const ordered = this.getOrderedSessions();
+    return this.switchSessionAtOrderedIndex(ordered, index, { overlayMode: "feedback", silent: true });
+  }
+  switchSessionByIdFromCommand(sessionId) {
+    const ordered = this.getOrderedSessions();
+    const index = this.findSessionIndex(ordered, sessionId);
+    return this.switchSessionAtOrderedIndex(ordered, index, { overlayMode: "feedback", silent: true });
+  }
+  switchRelativeDirect(offset, options) {
+    const opts = options || {};
+    const context = this.getRelativeSwitchContext(offset);
+    if (!context) return Promise.resolve(false);
+    if (context.isEmpty) {
+      if (opts.overlayMode === "preview") {
+        this.showSwitchPreviewOverlay(context.ordered, 0, opts.viewGroupId);
+      } else if (opts.overlayMode === "feedback") {
+        this.showSwitchFeedbackOverlay(context.ordered, 0, opts.viewGroupId, opts.overlayOptions);
+      }
+      return Promise.resolve(false);
+    }
+    return this.switchSessionAtOrderedIndex(context.ordered, context.targetIndex, opts);
+  }
+  switchRelativeFromCommand(offset) {
+    const context = this.getRelativeSwitchContext(offset);
+    if (!context) return Promise.resolve(false);
+    if (context.isEmpty) {
+      this.showSwitchPreviewOverlay(context.ordered, 0);
+      return Promise.resolve(false);
+    }
+    const previewEnabled = offset > 0 ? this.data.previewNext : this.data.previewPrevious;
+    if (previewEnabled && this.hasSwitchOverlay() && !this.switchOverlayEl) {
+      this.showSwitchPreviewOverlay(context.ordered, context.currentIndex);
+      return Promise.resolve(false);
+    }
+    return this.switchSessionAtOrderedIndex(context.ordered, context.targetIndex, {
+      overlayMode: "preview",
+      silent: true
+    });
+  }
+  switchRelativeFromStatusBar(offset) {
+    return this.switchRelativeDirect(offset, { overlayMode: "none", noticeMode: "replace", silent: true });
+  }
+  switchRelativeFromScroll(offset) {
+    return this.switchRelativeDirect(offset, { overlayMode: "none", noticeMode: "replace", silent: true });
+  }
+  switchRelative(offset) {
+    return this.switchRelativeFromCommand(offset);
+  }
+  switchRelativeImmediate(offset, options) {
+    const opts = options || {};
+    return this.switchRelativeDirect(offset, {
+      overlayMode: opts.showOverlay === false ? "none" : "feedback",
+      overlayOptions: opts.overlayOptions,
+      silent: true
+    });
+  }
+  runSwitchRequest(request) {
+    const token = ++this.switchToken;
+    this.isSwitchingSession = true;
+    this.switchLockAt = Date.now();
+    this.performSessionSwitch(request.targetId, request.options || {}).catch(() => false).then((ok) => {
+      const isCurrent = token === this.switchToken;
+      if (isCurrent) {
+        this.isSwitchingSession = false;
+        this.switchLockAt = 0;
+      }
+      request.resolve(ok);
+      if (!isCurrent || !this.pendingSwitchRequest) return;
+      const next = this.pendingSwitchRequest;
+      this.pendingSwitchRequest = null;
+      this.runSwitchRequest(next);
+    });
+  }
+  switchSession(targetId, options) {
+    const opts = options || {};
+    if (this.disposed) return Promise.resolve(false);
+    const startupDelayMs = this.getStartupSettleRemainingMs();
+    if (startupDelayMs > 0) {
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          this.deferredSwitches.delete(timer);
+          resolve(this.switchSession(targetId, opts));
+        }, startupDelayMs);
+        this.deferredSwitches.set(timer, resolve);
+      });
+    }
+    if (!this.data.sessions[targetId]) return Promise.resolve(false);
+    if (this.isSwitchingSession && targetId !== this.data.activeSessionId) {
+      const lockAt = this.switchLockAt || 0;
+      const elapsed = lockAt ? Date.now() - lockAt : Number.MAX_SAFE_INTEGER;
+      const hasBlockingUi = this.hasBlockingSwitchUi();
+      if (!hasBlockingUi && elapsed > 5e3) {
+        this.isSwitchingSession = false;
+        this.switchLockAt = 0;
+        if (this.pendingSwitchRequest) {
+          this.pendingSwitchRequest.resolve(false);
+          this.pendingSwitchRequest = null;
+        }
+      }
+    }
+    if (targetId === this.data.activeSessionId && !this.isSwitchingSession) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const request = { targetId, options: opts, resolve };
+      if (this.isSwitchingSession) {
+        if (this.pendingSwitchRequest) this.pendingSwitchRequest.resolve(false);
+        this.pendingSwitchRequest = request;
+        return;
+      }
+      this.runSwitchRequest(request);
+    });
+  }
+  performSessionSwitch(targetId, options) {
+    const L2 = L;
+    const opts = options || {};
+    const target = this.data.sessions[targetId];
+    if (!target) return Promise.resolve(false);
+    if (target.id === this.data.activeSessionId) return Promise.resolve(false);
+    const token = this.switchToken;
+    const performSwitch = async (skipCurrentSave) => {
+      const current = this.getActiveSession();
+      if (current && !skipCurrentSave) {
+        this.pushLayoutToHistory(current);
+        current.layout = this.getCurrentWorkspaceLayout();
+        current.modified = Date.now();
+      }
+      const bounds = normalizeWindowBounds(target.windowBounds);
+      if (bounds) this.restoreWindowBounds(bounds);
+      try {
+        await this.applyWorkspaceLayout(target.layout);
+      } catch (error) {
+        if (token === this.switchToken) {
+          this.reportLayoutFailure(target.name, error);
+          this.updateStatusBar();
+        }
+        return false;
+      }
+      if (token !== this.switchToken || !this.data.sessions[targetId]) return false;
+      this.data.activeSessionId = targetId;
+      this.updateStatusBar();
+      await this.persistData();
+      if (opts.switchNoticeMode === "replace") {
+        this.showSessionSwitchNotice(target.name, { durationMs: opts.switchNoticeDurationMs });
+      } else if (!opts.silent) {
+        this.notify(L2.loaded(target.name));
+      }
+      return true;
+    };
+    const autoSaveOnSwitch = this.isAutoSaveOnSwitchEnabled();
+    const shouldWarn = !autoSaveOnSwitch && !opts.skipUnsavedWarning && this.isWarnOnUnsavedSwitchEnabled() && this.isActiveSessionDirty();
+    if (shouldWarn) {
+      return new Promise((resolve) => {
+        this.openUnsavedSwitchModal(
+          L2.confirmUnsavedSwitch(target.name),
+          () => {
+            this.saveActiveSession({ silent: true, touchModified: true, beforeSwitch: true }).then(() => performSwitch(true)).then((ok) => resolve(ok)).catch(() => resolve(false));
+          },
+          () => {
+            performSwitch(true).then((ok) => resolve(ok)).catch(() => resolve(false));
+          },
+          () => resolve(false)
+        );
+      });
+    }
+    return performSwitch(!autoSaveOnSwitch);
+  }
+  setStartupSettleDeadline(deadlineMs) {
+    const nextDeadline = typeof deadlineMs === "number" ? deadlineMs : 0;
+    if (this.startupSettleTimer) {
+      clearTimeout(this.startupSettleTimer);
+      this.startupSettleTimer = null;
+    }
+    if (nextDeadline <= Date.now()) {
+      this.startupSettleStartedAt = 0;
+      this.startupSettleUntil = 0;
+      return 0;
+    }
+    this.startupSettleUntil = nextDeadline;
+    this.startupSettleTimer = setTimeout(() => {
+      this.startupSettleStartedAt = 0;
+      this.startupSettleUntil = 0;
+      this.startupSettleTimer = null;
+    }, nextDeadline - Date.now());
+    return this.startupSettleUntil;
+  }
+  startStartupSettleWindow(durationMs) {
+    const startedAt = Date.now();
+    const duration = typeof durationMs === "number" && durationMs > 0 ? durationMs : STARTUP_SETTLE_MS;
+    this.startupSettleStartedAt = startedAt;
+    return this.setStartupSettleDeadline(startedAt + duration);
+  }
+  getStartupSettleRemainingMs() {
+    const remaining = (this.startupSettleUntil || 0) - Date.now();
+    return remaining > 0 ? remaining : 0;
+  }
+  isStartupSettling() {
+    return this.getStartupSettleRemainingMs() > 0;
+  }
+  noteStartupLayoutChange() {
+    if (!this.isStartupSettling()) return;
+    const startedAt = this.startupSettleStartedAt || Date.now();
+    const maxDeadline = startedAt + STARTUP_SETTLE_MAX_MS;
+    const nextDeadline = Math.min(maxDeadline, Date.now() + STARTUP_LAYOUT_CHANGE_SETTLE_MS);
+    if (nextDeadline <= (this.startupSettleUntil || 0)) return;
+    this.setStartupSettleDeadline(nextDeadline);
+    void this.scheduleStartupFlush();
+  }
+  scheduleStartupFlush() {
+    if (this.startupFlushTimer) {
+      clearTimeout(this.startupFlushTimer);
+      this.startupFlushTimer = null;
+    }
+    if (!this.isAutoSaveOnSwitchEnabled()) return Promise.resolve(false);
+    const delayMs = this.getStartupSettleRemainingMs();
+    if (delayMs <= 0) return Promise.resolve(this.flushOnStartup()).then(() => true);
+    return new Promise((resolve) => {
+      this.startupFlushTimer = setTimeout(() => {
+        this.startupFlushTimer = null;
+        resolve(Promise.resolve(this.flushOnStartup()).then(() => true));
+      }, delayMs);
+    });
+  }
+  flushOnStartup() {
+    if (!this.isAutoSaveOnSwitchEnabled() || this.isLayoutInFlux()) return;
+    const session = this.getActiveSession();
+    if (!session) return;
+    this.pushLayoutToHistory(session);
+    session.layout = this.getCurrentWorkspaceLayout();
+    session.modified = Date.now();
+    return this.persistData();
+  }
   syncSessionCommands() {
     const L2 = L;
     const ordered = this.getOrderedSessions();
@@ -12089,313 +12425,26 @@ var SessionService = class {
       this._dynamicSessionCommandIds.push(cmdId);
     }
   }
-  // ========================================================================
-  // settings-state.js
-  // ========================================================================
-  persistIfNeeded(options) {
-    if (options && options.persist === false) return Promise.resolve(true);
-    return this.persistData();
-  }
-  setLanguageSetting(value, options) {
-    this.data.language = value || "auto";
-    resolveLocale(this.data.language);
-    return this.persistIfNeeded(options);
-  }
-  setStatusBarAction(slotKey, actionId, options) {
-    if (!this.data.statusBarActions) {
-      this.data.statusBarActions = Object.assign({}, DEFAULT_DATA.statusBarActions);
-    }
-    this.data.statusBarActions[slotKey] = actionId;
-    return this.persistIfNeeded(options);
-  }
-  setWarnOnUnsavedSwitch(enabled, options) {
-    this.data.warnOnUnsavedSwitch = !!enabled;
-    return this.persistIfNeeded(options);
-  }
-  setUnsavedStatusBarHighlight(enabled, options) {
-    this.data.highlightUnsavedSessionChanges = !!enabled;
-    this.updateStatusBar();
-    return this.persistIfNeeded(options);
-  }
-  setConfirmQuickActions(enabled, options) {
-    this.data.confirmQuickActions = !!enabled;
-    return this.persistIfNeeded(options);
-  }
-  setRestoreSidebars(enabled, options) {
-    this.data.restoreSidebars = !!enabled;
-    return this.persistIfNeeded(options);
-  }
-  setMacMenuBarEnabled(enabled, options) {
-    this.data.macMenuBarEnabled = !!enabled;
-    return this.persistIfNeeded(options);
-  }
-  setStatusBarModScrollSwitch(enabled, options) {
-    this.data.statusBarModScrollSwitch = !!enabled;
-    return this.persistIfNeeded(options);
-  }
-  setStatusBarScrollPreset(value, options) {
-    this.data.statusBarScrollPreset = value || "trackpad";
-    return this.persistIfNeeded(options);
-  }
-  setStatusBarScrollModifierMode(value, options) {
-    this.data.statusBarScrollModifierMode = value || "none";
-    return this.persistIfNeeded(options);
-  }
-  setStatusBarScrollThreshold(value, options) {
-    this.data.statusBarScrollThreshold = Number(value) || 30;
-    return this.persistIfNeeded(options);
-  }
-  setStatusBarScrollCooldownMs(value, options) {
-    this.data.statusBarScrollCooldownMs = Number(value) || 500;
-    return this.persistIfNeeded(options);
-  }
-  setStatusBarScrollResetMs(value, options) {
-    this.data.statusBarScrollResetMs = Number(value) || 250;
-    return this.persistIfNeeded(options);
-  }
-  setStatusBarScrollInvert(enabled, options) {
-    this.data.statusBarScrollInvert = !!enabled;
-    return this.persistIfNeeded(options);
-  }
-  setShowActiveSwitchCommand(enabled, options) {
-    this.data.showActiveSwitchCommand = !!enabled;
-    return this.persistIfNeeded(options);
-  }
-  setNumberedSwitchCommands(enabled, options) {
-    this.data.numberedSwitchCommands = !!enabled;
-    this.syncSessionCommands();
-    return this.persistIfNeeded(options);
-  }
-  setSwitchPreviewEnabled(enabled, options) {
-    this.data.previewNext = !!enabled;
-    this.data.previewPrevious = !!enabled;
-    return this.persistIfNeeded(options);
-  }
-  setPreviewNext(enabled, options) {
-    this.data.previewNext = !!enabled;
-    return this.persistIfNeeded(options);
-  }
-  setPreviewPrevious(enabled, options) {
-    this.data.previewPrevious = !!enabled;
-    return this.persistIfNeeded(options);
-  }
-  setShowFilterInput(enabled, options) {
-    this.data.showFilterInput = !!enabled;
-    return this.persistIfNeeded(options);
-  }
-  setOverlayDefaultFocus(value, options) {
-    this.data.overlayDefaultFocus = value || "current-session";
-    return this.persistIfNeeded(options);
-  }
-  setConfirmDeleteByHotkey(enabled, options) {
-    this.data.confirmDeleteByHotkey = !!enabled;
-    return this.persistIfNeeded(options);
-  }
-  setVersionHistoryEnabled(enabled, options) {
-    this.data.versionHistoryEnabled = !!enabled;
-    if (this.data.versionHistoryEnabled) this.startHistorySnapshotTimer();
-    else this.stopHistorySnapshotTimer();
-    return this.persistIfNeeded(options);
-  }
-  setVersionHistorySnapshotInterval(value, options) {
-    this.data.versionHistorySnapshotInterval = parseInt(String(value), 10);
-    this.startHistorySnapshotTimer();
-    return this.persistIfNeeded(options);
-  }
-  setVersionHistoryConfirmRestore(enabled, options) {
-    this.data.versionHistoryConfirmRestore = !!enabled;
-    return this.persistIfNeeded(options);
-  }
-  /** Status-bar session-name colour (light theme); drives the CSS custom property. */
-  setStatusBarNameColorLight(value, options) {
-    this.data.statusBarNameColorLight = typeof value === "string" ? value : "";
-    return this.persistIfNeeded(options);
-  }
-  /** Status-bar session-name colour (dark theme); drives the CSS custom property. */
-  setStatusBarNameColorDark(value, options) {
-    this.data.statusBarNameColorDark = typeof value === "string" ? value : "";
-    return this.persistIfNeeded(options);
-  }
-  /** macOS menu-bar text colour (light theme); empty means the native system colour. */
-  setMenuBarNameColorLight(value, options) {
-    this.data.menuBarNameColorLight = typeof value === "string" ? value : "";
-    return this.persistIfNeeded(options);
-  }
-  /** macOS menu-bar text colour (dark theme); empty means the native system colour. */
-  setMenuBarNameColorDark(value, options) {
-    this.data.menuBarNameColorDark = typeof value === "string" ? value : "";
-    return this.persistIfNeeded(options);
-  }
-  /** Unsaved-highlight colour (light theme); drives the CSS custom property. */
-  setUnsavedHighlightColorLight(value, options) {
-    this.data.unsavedHighlightColorLight = typeof value === "string" ? value : "";
-    return this.persistIfNeeded(options);
-  }
-  /** Unsaved-highlight colour (dark theme); drives the CSS custom property. */
-  setUnsavedHighlightColorDark(value, options) {
-    this.data.unsavedHighlightColorDark = typeof value === "string" ? value : "";
-    return this.persistIfNeeded(options);
-  }
-  // ========================================================================
-  // history.js — version-history data logic
-  // ========================================================================
-  isVersionHistoryEnabled() {
-    return !!this.data.versionHistoryEnabled;
-  }
-  getVersionHistorySnapshotInterval() {
-    const val = this.data.versionHistorySnapshotInterval;
-    if (typeof val !== "number" || val < 1) return 5;
-    return val;
-  }
-  isVersionHistoryCtrlRmbEnabled() {
-    return this.data.versionHistoryCtrlRmbRestore !== false;
-  }
-  isVersionHistoryConfirmRestoreEnabled() {
-    return this.data.versionHistoryConfirmRestore !== false;
-  }
-  extractFilePathsFromLayout(layout) {
-    const paths = [];
-    const walk = (node) => {
-      if (!node || typeof node !== "object") return;
-      const n = node;
-      const state = n.state;
-      const innerState = state == null ? void 0 : state.state;
-      if (n.type === "leaf" && innerState && innerState.file) paths.push(innerState.file);
-      if (Array.isArray(n.children)) for (const child of n.children) walk(child);
-      if (n.main) walk(n.main);
-      if (n.left) walk(n.left);
-      if (n.right) walk(n.right);
-    };
-    walk(layout);
-    return paths;
-  }
-  countPanesInLayout(layout) {
-    let count = 0;
-    const walk = (node) => {
-      if (!node || typeof node !== "object") return;
-      const n = node;
-      if (n.type === "leaf") {
-        count++;
-        return;
-      }
-      if (Array.isArray(n.children)) for (const child of n.children) walk(child);
-      if (n.main) walk(n.main);
-    };
-    const root = layout;
-    if (root && root.main) walk(root.main);
-    return count;
-  }
-  compactHistory(history) {
-    if (!history || history.length === 0) return [];
-    const now = Date.now();
-    history.sort((a, b) => b.savedAt - a.savedAt);
-    const result = [];
-    const buckets = {};
-    for (const entry of history) {
-      const age = now - entry.savedAt;
-      let key;
-      if (age <= HOUR) {
-        result.push(entry);
-      } else if (age <= DAY) {
-        key = "h" + Math.floor(age / HOUR);
-        if (!buckets[key]) {
-          buckets[key] = true;
-          result.push(entry);
-        }
-      } else if (age <= WEEK) {
-        key = "d" + Math.floor(age / DAY);
-        if (!buckets[key]) {
-          buckets[key] = true;
-          result.push(entry);
-        }
-      } else if (age <= 30 * DAY) {
-        key = "w" + Math.floor(age / WEEK);
-        if (!buckets[key]) {
-          buckets[key] = true;
-          result.push(entry);
-        }
-      }
-    }
-    if (result.length > MAX_HISTORY) result.length = MAX_HISTORY;
-    return result;
-  }
-  pushLayoutToHistory(session) {
-    if (!this.isVersionHistoryEnabled()) return;
-    if (!session || !session.layout) return;
-    if (!session.history) session.history = [];
-    const lastEntry = session.history.length > 0 ? session.history[0] : null;
-    if (lastEntry && this.layoutsEqualStructural(session.layout, lastEntry.layout)) return;
-    session.history.unshift({ layout: cloneLayout(session.layout), savedAt: Date.now() });
-    session.history = this.compactHistory(session.history);
-  }
-  restoreFromHistoryEntry(sessionId, entryIndex) {
-    const session = this.data.sessions[sessionId];
-    if (!session || !session.history || !session.history[entryIndex]) return Promise.resolve(false);
-    const entry = session.history[entryIndex];
-    this.pushLayoutToHistory(session);
-    session.layout = cloneLayout(entry.layout);
-    session.modified = Date.now();
-    const isActive = session.id === this.data.activeSessionId;
-    const applyLayout = isActive && session.layout ? this.applyWorkspaceLayout(session.layout) : Promise.resolve();
-    return applyLayout.then(() => {
-      this.updateStatusBar();
-      return this.persistData();
-    }).then(() => true);
-  }
-  quickRestoreLatestHistory() {
-    const L2 = L;
-    const session = this.getActiveSession();
-    if (!session || !session.history || session.history.length === 0) {
-      this.notify(L2.historyNoEntries);
-      return Promise.resolve(false);
-    }
-    return this.restoreFromHistoryEntry(session.id, 0).then((ok) => {
-      if (ok) this.notify(L2.historyQuickRestored(session.name));
-      return ok;
-    });
-  }
-  clearVersionHistoryEntries() {
-    const sessions = this.data && this.data.sessions || {};
-    let changed = false;
-    for (const id2 of Object.keys(sessions)) {
-      const session = sessions[id2];
-      if (!session || !Object.prototype.hasOwnProperty.call(session, "history")) continue;
-      delete session.history;
-      changed = true;
-    }
-    return changed;
-  }
-  startHistorySnapshotTimer() {
+  /** Stop every timer and settle waiting switches; call when the plugin unloads. */
+  dispose() {
+    this.disposed = true;
     this.stopHistorySnapshotTimer();
-    if (!this.isVersionHistoryEnabled()) return;
-    if (!this.isAutoSaveOnSwitchEnabled()) return;
-    const intervalMs = this.getVersionHistorySnapshotInterval() * 6e4;
-    this._historySnapshotTimer = setInterval(() => {
-      if (!this.isVersionHistoryEnabled() || !this.isAutoSaveOnSwitchEnabled()) {
-        this.stopHistorySnapshotTimer();
-        return;
-      }
-      const session = this.getActiveSession();
-      if (!session) return;
-      const currentLayout = this.getCurrentWorkspaceLayout();
-      if (this.layoutsEqualStructural(session.layout, currentLayout)) return;
-      this.pushLayoutToHistory(session);
-      session.layout = currentLayout;
-      session.modified = Date.now();
-      void this.persistData();
-    }, intervalMs);
-  }
-  stopHistorySnapshotTimer() {
-    if (this._historySnapshotTimer) {
-      clearInterval(this._historySnapshotTimer);
-      this._historySnapshotTimer = null;
-    }
+    this.setStartupSettleDeadline(0);
+    if (this.startupFlushTimer) clearTimeout(this.startupFlushTimer);
+    this.startupFlushTimer = null;
+    this.deferredSwitches.forEach((resolve, timer) => {
+      clearTimeout(timer);
+      resolve(false);
+    });
+    this.deferredSwitches.clear();
+    if (this.pendingSwitchRequest) this.pendingSwitchRequest.resolve(false);
+    this.pendingSwitchRequest = null;
+    this.clearSessionSwitchNotice();
   }
 };
 
 // src/core/persistence-service.ts
 var UNGROUPED_ORDER_ID = "__all__";
-var EXTERNAL_SESSION_RELOAD_DEBOUNCE_MS = 500;
 var SESSION_FILE_MTIME_EPSILON_MS = 25;
 var BACKUP_ROTATION_INTERVAL = 36e5;
 var SESSION_KEYS = [
@@ -12470,7 +12519,7 @@ function hasNonEmptySessions(data) {
   return !!(d && d.sessions && typeof d.sessions === "object" && Object.keys(d.sessions).length > 0);
 }
 var PersistenceService = class {
-  constructor() {
+  constructor(deps) {
     this.platform = {};
     this.globalSettings = null;
     this.useLocalSettings = false;
@@ -12483,32 +12532,18 @@ var PersistenceService = class {
     this._dataJsonSessionJson = "";
     this._lastRotationBackupAt = 0;
     this._persistQueue = null;
-    this._persistDebounceTimer = null;
-    this._externalReloadTimer = null;
+    /** Session id -> hash of the mirror file last written, to skip unchanged ones. */
+    this._mirrorHashes = /* @__PURE__ */ new Map();
+    /** Kinds of write failure already shown; cleared when that write works again. */
+    this._notifiedFailures = /* @__PURE__ */ new Set();
+    Object.assign(this, deps);
   }
-  // --- Collaborators (wired by the shell to SessionService; stubbed by tests) ---
-  syncSessionOrder() {
-  }
-  normalizeGroupFeatureState() {
-  }
-  updateStatusBar() {
-  }
-  syncSessionCommands() {
-  }
-  normalizeGroupTabOrder(order) {
-    return order;
-  }
-  clearVersionHistoryEntries() {
-    return false;
-  }
-  resetSessionsToDefault() {
-    return Promise.resolve();
-  }
-  notify(_message) {
-  }
-  /** Persist the settings subset (wired by the shell to Obsidian's saveData). */
-  saveSettings() {
-    return Promise.resolve();
+  /** Log a local-file failure, and tell the user the first time it happens. */
+  reportWriteFailure(kind, error) {
+    console.error("[workspace-mgr] " + kind + " write failed", error);
+    if (this._notifiedFailures.has(kind)) return;
+    this._notifiedFailures.add(kind);
+    this.notify(kind === "mirror" ? L.mirrorWriteFailed : L.backupWriteFailed);
   }
   // ========================================================================
   // Paths (multi-file layout under the plugin directory)
@@ -12553,14 +12588,16 @@ var PersistenceService = class {
   normalizeSessionData(raw) {
     const rawSessions = raw && raw.sessions && typeof raw.sessions === "object" ? raw.sessions : {};
     const deletedSessions = normalizeSessionTombstones(raw && raw.deletedSessions);
-    const tombstonedIds = Object.keys(rawSessions).filter(
-      (id2) => isSessionTombstoned(rawSessions[id2], id2, deletedSessions)
+    const unsafeIds = Object.keys(rawSessions).filter((id2) => !isSafeSessionId(id2));
+    if (unsafeIds.length > 0) console.warn("[workspace-mgr] ignored sessions with unsafe ids", unsafeIds);
+    const droppedIds = Object.keys(rawSessions).filter(
+      (id2) => unsafeIds.indexOf(id2) !== -1 || isSessionTombstoned(rawSessions[id2], id2, deletedSessions)
     );
     let sessions = rawSessions;
-    if (tombstonedIds.length > 0) {
+    if (droppedIds.length > 0) {
       sessions = {};
       for (const id2 of Object.keys(rawSessions)) {
-        if (tombstonedIds.indexOf(id2) === -1) sessions[id2] = rawSessions[id2];
+        if (droppedIds.indexOf(id2) === -1) sessions[id2] = rawSessions[id2];
       }
     }
     const rawOrder = Array.isArray(raw && raw.sessionOrder) ? raw.sessionOrder : Object.keys(sessions);
@@ -12809,19 +12846,6 @@ var PersistenceService = class {
       });
     }).catch(() => false);
   }
-  scheduleExternalSessionStorageReload() {
-    if (this._externalReloadTimer) clearTimeout(this._externalReloadTimer);
-    this._externalReloadTimer = setTimeout(() => {
-      this._externalReloadTimer = null;
-      void this.reloadExternalSessionStorageIfChanged({ mergeLocal: false });
-    }, EXTERNAL_SESSION_RELOAD_DEBOUNCE_MS);
-  }
-  clearSessionStorageSyncTimers() {
-    if (this._externalReloadTimer) {
-      clearTimeout(this._externalReloadTimer);
-      this._externalReloadTimer = null;
-    }
-  }
   // ========================================================================
   // Adapter helpers
   // ========================================================================
@@ -12869,7 +12893,7 @@ var PersistenceService = class {
     const adapter = this.adapter();
     return adapter.exists(path).then((exists) => {
       if (!exists) return;
-      return adapter.remove(path).catch(() => void 0);
+      return adapter.remove(path).catch((error) => console.warn("[workspace-mgr] could not remove " + path, error));
     });
   }
   // ========================================================================
@@ -12895,7 +12919,7 @@ var PersistenceService = class {
     }).then((sessions) => {
       const tombstones = normalizeSessionTombstones(intoData.deletedSessions);
       const discovered = sessions.filter(
-        (s) => !!s && typeof s.id === "string" && !isSessionTombstoned(s, s.id, tombstones)
+        (s) => !!s && isSafeSessionId(s.id) && !isSessionTombstoned(s, s.id, tombstones)
       );
       if (discovered.length === 0) return intoData;
       const { merged } = mergeDiscoveredSessions(intoData, discovered, { generateId });
@@ -12903,6 +12927,7 @@ var PersistenceService = class {
     }).catch(() => intoData);
   }
   loadSessionDataFromStorage() {
+    this._mirrorHashes.clear();
     const indexPath = this.getSessionsPath();
     const backupPath = this.getSessionsBackupPath();
     return Promise.all([
@@ -12945,36 +12970,57 @@ var PersistenceService = class {
       }
       this._lastPersistStamp = now;
       sessionData._wppSavedAt = now;
-      return this.ensureDir(this.getSessionsDirPath()).then(() => this.writeJsonWithBackup(this.getIndexPath(), this.getSessionsBackupPath(), sessionData)).then(() => this.writeIndividualSessionFiles(sessionData)).then(() => this.recordSessionDataStored(sessionData)).then(() => this.rotateBackupIfNeeded(sessionData)).then(() => this.saveSettings());
+      return this.writeLocalMirror(sessionData).then(() => this.rotateBackupIfNeeded(sessionData)).then(() => this.saveSettings());
     });
   }
   /**
-   * Write each session to its own {id}.json file — the local mirror, which
-   * keeps the full session including version history. Files for ids that no
-   * longer exist are removed, so a session deleted on another device does not
-   * linger on disk and get rediscovered as an orphan.
+   * Write the local mirror: the index, plus one {id}.json per session, which
+   * keeps the full session including version history. A failure is reported
+   * but not thrown, so it never stops data.json (the source of truth) from
+   * being saved.
    */
-  writeIndividualSessionFiles(sessionData) {
-    const sessions = sessionData.sessions || {};
-    const ids = Object.keys(sessions);
-    return ids.reduce(
-      (chain, id2) => chain.then(() => this.writeJson(this.getSessionFilePath(id2), sessions[id2])),
-      Promise.resolve()
-    ).then(() => this.pruneStaleSessionFiles(sessions)).catch(() => void 0);
+  async writeLocalMirror(sessionData) {
+    try {
+      await this.ensureDir(this.getSessionsDirPath());
+      await this.writeJsonWithBackup(this.getIndexPath(), this.getSessionsBackupPath(), sessionData);
+      await this.recordSessionDataStored(sessionData);
+      await this.writeIndividualSessionFiles(sessionData.sessions || {});
+      this._notifiedFailures.delete("mirror");
+    } catch (error) {
+      this.reportWriteFailure("mirror", error);
+    }
   }
-  /** Delete mirror files whose session id is no longer present. */
-  pruneStaleSessionFiles(sessions) {
+  /**
+   * Write the session files that changed (or are missing on disk), then remove
+   * those whose id no longer exists, so a session deleted on another device
+   * does not linger and get rediscovered as an orphan. One bad file does not
+   * stop the others; the first error is thrown at the end.
+   */
+  async writeIndividualSessionFiles(sessions) {
     const adapter = this.adapter();
-    if (!adapter.list) return Promise.resolve();
-    const keep = {};
-    for (const id2 of Object.keys(sessions)) keep[this.getSessionFilePath(id2)] = true;
-    keep[this.getIndexPath()] = true;
-    keep[this.getSessionsBackupPath()] = true;
-    return adapter.list(this.getSessionsDirPath()).then((listed) => {
-      const files = listed && listed.files || [];
-      const stale = files.filter((path) => /\.json$/i.test(path) && !keep[path]);
-      return stale.reduce((chain, path) => chain.then(() => this.removeIfExists(path)), Promise.resolve());
-    }).catch(() => void 0);
+    const onDisk = adapter.list ? (await adapter.list(this.getSessionsDirPath())).files || [] : null;
+    const present = onDisk && new Set(onDisk);
+    const errors = [];
+    const keep = /* @__PURE__ */ new Set([this.getIndexPath(), this.getSessionsBackupPath()]);
+    for (const id2 of Object.keys(sessions)) {
+      const path = this.getSessionFilePath(id2);
+      keep.add(path);
+      const json = JSON.stringify(sessions[id2]);
+      const hash = hashString(json);
+      if (this._mirrorHashes.get(id2) === hash && (!present || present.has(path))) continue;
+      try {
+        await adapter.write(path, json);
+        this._mirrorHashes.set(id2, hash);
+      } catch (error) {
+        this._mirrorHashes.delete(id2);
+        errors.push(error);
+      }
+    }
+    for (const path of onDisk || []) {
+      if (/\.json$/i.test(path) && !keep.has(path)) await this.removeIfExists(path);
+    }
+    for (const id2 of Array.from(this._mirrorHashes.keys())) if (!sessions[id2]) this._mirrorHashes.delete(id2);
+    if (errors.length > 0) throw errors[0];
   }
   /** Serialize all writes through a promise queue so they never interleave. */
   persistData() {
@@ -12983,27 +13029,12 @@ var PersistenceService = class {
     this._persistQueue = next;
     return next;
   }
-  flushPendingPersistence() {
-    if (!this._persistQueue) return Promise.resolve();
-    return this._persistQueue.catch(() => void 0);
-  }
-  /**
-   * Debounced persist: rapid calls within `debounceMs` collapse into a single
-   * queued write. Used to avoid disk I/O thrash on frequent layout auto-saves.
-   */
-  requestPersist(debounceMs = 400) {
-    if (this._persistDebounceTimer) clearTimeout(this._persistDebounceTimer);
-    return new Promise((resolve) => {
-      this._persistDebounceTimer = setTimeout(() => {
-        this._persistDebounceTimer = null;
-        resolve(this.persistData());
-      }, debounceMs);
-    });
-  }
-  cancelPendingPersistRequest() {
-    if (this._persistDebounceTimer) {
-      clearTimeout(this._persistDebounceTimer);
-      this._persistDebounceTimer = null;
+  /** Resolves once every queued write, including ones queued meanwhile, is done. */
+  async flushPendingPersistence() {
+    let seen = null;
+    while (this._persistQueue && this._persistQueue !== seen) {
+      seen = this._persistQueue;
+      await seen.catch(() => void 0);
     }
   }
   // ========================================================================
@@ -13021,24 +13052,32 @@ var PersistenceService = class {
     return "";
   }
   prepareRotationBackupData(sessionData) {
-    const backupData = Object.assign({}, sessionData);
+    const backupData = { ...sessionData };
     const platform = this.getBackupPlatformLabel();
     if (platform) backupData._wppBackupPlatform = platform;
     return backupData;
   }
-  copyFileIfExists(srcPath, dstPath) {
-    const adapter = this.adapter();
-    return adapter.exists(srcPath).then((exists) => {
-      if (!exists) return;
-      return adapter.read(srcPath).then((raw) => adapter.write(dstPath, raw));
-    });
-  }
-  rotateBackupIfNeeded(sessionData) {
+  /**
+   * Once an hour, add a backup generation. The new one is written before the
+   * older ones shift, so retrying after a failure cannot push them out.
+   */
+  async rotateBackupIfNeeded(sessionData) {
     const now = Date.now();
-    const last = this._lastRotationBackupAt || 0;
-    if (now - last < BACKUP_ROTATION_INTERVAL) return Promise.resolve();
-    this._lastRotationBackupAt = now;
-    return this.ensureDir(this.getBackupsDirPath()).then(() => this.copyFileIfExists(this.getRotationBackupPath(2), this.getRotationBackupPath(3))).then(() => this.copyFileIfExists(this.getRotationBackupPath(1), this.getRotationBackupPath(2))).then(() => this.writeJson(this.getRotationBackupPath(1), this.prepareRotationBackupData(sessionData))).catch(() => void 0);
+    if (now - (this._lastRotationBackupAt || 0) < BACKUP_ROTATION_INTERVAL) return;
+    const adapter = this.adapter();
+    const readIfExists = async (path) => await adapter.exists(path) ? adapter.read(path) : null;
+    try {
+      await this.ensureDir(this.getBackupsDirPath());
+      const first = await readIfExists(this.getRotationBackupPath(1));
+      const second = await readIfExists(this.getRotationBackupPath(2));
+      await this.writeJson(this.getRotationBackupPath(1), this.prepareRotationBackupData(sessionData));
+      if (second !== null) await adapter.write(this.getRotationBackupPath(3), second);
+      if (first !== null) await adapter.write(this.getRotationBackupPath(2), first);
+      this._lastRotationBackupAt = now;
+      this._notifiedFailures.delete("backup");
+    } catch (error) {
+      this.reportWriteFailure("backup", error);
+    }
   }
   getRotationBackupInfo() {
     const readGeneration = (n) => this.readJsonIfExists(this.getRotationBackupPath(n)).then((res) => {
@@ -13154,27 +13193,9 @@ var PersistenceService = class {
 // src/frontmatter.ts
 var import_obsidian = require("obsidian");
 var FrontmatterController = class {
-  constructor() {
-    this.isSwitchingSession = false;
+  constructor(deps) {
+    this.deps = deps;
     this.frontmatterLoadedFilePathsByLeaf = null;
-  }
-  // --- Collaborators (wired by the shell; stubbed by tests) ---
-  registerEvent(_ref) {
-  }
-  getStartupSettleRemainingMs() {
-    return 0;
-  }
-  saveCurrentLayoutAsSessionName(_name, _options) {
-    return Promise.resolve({ saved: false, created: false, overwritten: false, sessionId: null, name: "" });
-  }
-  isGroupFeatureEnabled() {
-    return true;
-  }
-  setActiveGroup(_groupId) {
-    return Promise.resolve(false);
-  }
-  switchSession(_sessionId) {
-    return Promise.resolve(false);
   }
   getFileFrontmatter(file) {
     if (!file) return null;
@@ -13212,7 +13233,10 @@ var FrontmatterController = class {
       if (!opts.silent) new import_obsidian.Notice(L2.noActiveMarkdownFile);
       return Promise.resolve(false);
     }
-    return this.setWorkspaceSessionFrontmatter(file, sessionName).then(() => this.saveCurrentLayoutAsSessionName(sessionName, { silent: true })).then((result) => {
+    return this.deps.saveCurrentLayoutAsSessionName(sessionName, { silent: true }).then((result) => {
+      if (!result.saved) throw new Error("session not saved");
+      return this.setWorkspaceSessionFrontmatter(file, sessionName).then(() => result);
+    }).then((result) => {
       if (!opts.silent) new import_obsidian.Notice(L2.savedCurrentNoteNameAsSession(sessionName));
       return result;
     }).catch(() => {
@@ -13260,12 +13284,12 @@ var FrontmatterController = class {
       new import_obsidian.Notice(L2.frontmatterAlreadyActive(parsed.sessionName));
       return;
     }
-    if (parsed.groupId && this.isGroupFeatureEnabled() && !alreadyOnGroup) {
-      void this.setActiveGroup(parsed.groupId).then(() => {
-        if (session.id !== this.data.activeSessionId) void this.switchSession(session.id);
+    if (parsed.groupId && this.deps.isGroupFeatureEnabled() && !alreadyOnGroup) {
+      void this.deps.setActiveGroup(parsed.groupId).then(() => {
+        if (session.id !== this.data.activeSessionId) void this.deps.switchSession(session.id);
       });
     } else if (!alreadyOnSession) {
-      void this.switchSession(session.id);
+      void this.deps.switchSession(session.id);
     }
   }
   handleFrontmatterTriggers(file) {
@@ -13277,13 +13301,18 @@ var FrontmatterController = class {
     const activeLeaf = this.app.workspace.activeLeaf || null;
     return activeLeaf && activeLeaf.id ? activeLeaf.id : "active";
   }
+  /**
+   * Remember the files now open, so focusing a tab that a startup or a workspace
+   * switch restored does not count as opening its note.
+   */
   markCurrentFrontmatterFilesLoaded() {
     const loadedByLeaf = {};
     if (typeof this.app.workspace.iterateAllLeaves === "function") {
       this.app.workspace.iterateAllLeaves((leaf) => {
-        const file = leaf && leaf.view && leaf.view.file;
-        if (!leaf || !leaf.id || !file || !file.path) return;
-        loadedByLeaf[leaf.id] = file.path;
+        var _a, _b, _c, _d, _e;
+        if (!leaf || !leaf.id) return;
+        const path = ((_b = (_a = leaf.view) == null ? void 0 : _a.file) == null ? void 0 : _b.path) || ((_e = (_d = (_c = leaf.getViewState) == null ? void 0 : _c.call(leaf)) == null ? void 0 : _d.state) == null ? void 0 : _e.file);
+        if (typeof path === "string" && path) loadedByLeaf[leaf.id] = path;
       });
     }
     this.frontmatterLoadedFilePathsByLeaf = loadedByLeaf;
@@ -13303,10 +13332,10 @@ var FrontmatterController = class {
   }
   registerFrontmatterListeners() {
     this.markCurrentFrontmatterFilesLoaded();
-    this.registerEvent(
+    this.deps.registerEvent(
       this.app.workspace.on("file-open", (file) => {
-        if (this.isSwitchingSession) return;
-        if (this.getStartupSettleRemainingMs() > 0) return;
+        if (this.deps.isSwitchingSession) return;
+        if (this.deps.getStartupSettleRemainingMs() > 0) return;
         if (!file) {
           this.clearFrontmatterFileForActiveLeaf();
           return;
@@ -13358,7 +13387,7 @@ var MENU_ITEM_ID = "workspace-mgr-vault-session";
 var FONT_SIZE = 13;
 var HEIGHT = 18;
 var PAD_X = 4;
-function drawTextDataURL(text, color, scale) {
+function drawTextDataURL(text, color2, scale) {
   const font = `${FONT_SIZE * scale}px -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif`;
   const canvas = document.createElement("canvas");
   let ctx = canvas.getContext("2d");
@@ -13371,19 +13400,19 @@ function drawTextDataURL(text, color, scale) {
   ctx = canvas.getContext("2d");
   if (!ctx) return null;
   ctx.font = font;
-  ctx.fillStyle = color;
+  ctx.fillStyle = color2;
   ctx.textBaseline = "middle";
   ctx.fillText(text, PAD_X * scale, canvas.height / 2);
   return canvas.toDataURL();
 }
-function renderTextImage(nativeImage, text, color) {
-  const base = drawTextDataURL(text, color, 1);
+function renderTextImage(nativeImage, text, color2) {
+  const base = drawTextDataURL(text, color2, 1);
   if (!base) return null;
   const image = nativeImage.createFromDataURL(base);
   if (image.isEmpty()) return null;
   const scale = Math.max(1, Math.round(window.devicePixelRatio || 1));
   if (scale > 1) {
-    const hiDpi = drawTextDataURL(text, color, scale);
+    const hiDpi = drawTextDataURL(text, color2, scale);
     if (hiDpi) image.addRepresentation({ scaleFactor: scale, dataURL: hiDpi });
   }
   return image;
@@ -13439,9 +13468,9 @@ function createMenuBarAdapter() {
     const { Menu: Menu5, nativeImage } = resolved;
     let lastColor = null;
     return {
-      setTitle(text, color) {
+      setTitle(text, color2) {
         try {
-          const wanted = typeof color === "string" && color.trim() ? color.trim() : null;
+          const wanted = typeof color2 === "string" && color2.trim() ? color2.trim() : null;
           const appMenu = Menu5.getApplicationMenu();
           const existing = findOurItem(appMenu);
           if (existing && existing.label === text && lastColor === wanted) return;
@@ -13545,6 +13574,48 @@ function createWindowAdapter() {
       }
     }
   };
+}
+
+// src/adapter/file-adapter.ts
+function resolveSaveDialog() {
+  for (const moduleName of ["@electron/remote", "electron"]) {
+    try {
+      const mod = require(moduleName);
+      const remote = mod.remote || mod;
+      const dialog = remote.dialog;
+      if (dialog && typeof dialog.showSaveDialog === "function") return (options) => dialog.showSaveDialog(options);
+    } catch (e) {
+    }
+  }
+  return null;
+}
+async function saveExportFile(app, fileName, content) {
+  const showSaveDialog = resolveSaveDialog();
+  if (showSaveDialog) {
+    const result = await showSaveDialog({
+      defaultPath: fileName,
+      filters: [{ name: "Workspace", extensions: ["json"] }]
+    });
+    if (result.canceled || !result.filePath) return null;
+    const fs = require("fs");
+    await fs.promises.writeFile(result.filePath, content);
+    return result.filePath;
+  }
+  const base = fileName.slice(0, -WORKSPACE_FILE_SUFFIX.length);
+  let path = fileName;
+  for (let n = 2; await app.vault.adapter.exists(path); n++) path = `${base} (${n})${WORKSPACE_FILE_SUFFIX}`;
+  await app.vault.adapter.write(path, content);
+  return path;
+}
+function pickImportFile(onPick) {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = ".json,application/json";
+  input.addEventListener("change", () => {
+    const file = input.files && input.files[0];
+    if (file) onPick(file);
+  });
+  input.click();
 }
 
 // src/adapter/ribbon-adapter.ts
@@ -13837,6 +13908,7 @@ function openSessionContextMenu(options) {
   item(L2.contextDuplicateSession, "copy", options.onDuplicate);
   item(L2.contextRenameSession, "pencil", options.onRename);
   item(L2.contextVersionHistory, "history", options.onVersionHistory);
+  item(L2.contextExportWorkspace, "download", options.onExport);
   item(L2.contextPinWindowSize, "app-window", options.onPinWindowSize);
   item(L2.contextClearWindowSize, "x-square", options.onClearWindowSize);
   if (options.showMoveToGroup && options.onMoveToGroup && options.plugin.getOrderedGroups) {
@@ -13948,6 +14020,7 @@ var RenameModal = class extends import_obsidian7.Modal {
     super(app);
     this.buttons = [];
     this.focusedButtonIndex = -1;
+    this.didFinish = false;
     this.renameKeyHandler = null;
     this.currentName = currentName;
     this.onRename = onRename;
@@ -13972,6 +14045,7 @@ var RenameModal = class extends import_obsidian7.Modal {
     if (opts.skipButtonText && opts.onSkip) {
       skipBtn = btns.createEl("button", { text: opts.skipButtonText });
       skipBtn.addEventListener("click", () => {
+        this.didFinish = true;
         opts.onSkip();
         this.close();
       });
@@ -13981,6 +14055,7 @@ var RenameModal = class extends import_obsidian7.Modal {
       const newName = input.value.trim();
       if (!newName) {
         if (opts.onSkip) {
+          this.didFinish = true;
           opts.onSkip();
           this.close();
           return;
@@ -13989,6 +14064,7 @@ var RenameModal = class extends import_obsidian7.Modal {
         return;
       }
       if (newName === this.currentName) return;
+      this.didFinish = true;
       this.onRename(newName);
       this.close();
     };
@@ -14054,11 +14130,13 @@ var RenameModal = class extends import_obsidian7.Modal {
     this.buttons.forEach((btn, i) => btn.classList.toggle("wsmgr-btn-focused", i === this.focusedButtonIndex));
   }
   onClose() {
+    var _a, _b;
     if (this.renameKeyHandler) {
       document.removeEventListener("keydown", this.renameKeyHandler, true);
       this.renameKeyHandler = null;
     }
     this.contentEl.empty();
+    if (!this.didFinish) (_b = (_a = this.modalOptions).onCancel) == null ? void 0 : _b.call(_a);
   }
 };
 
@@ -14258,6 +14336,7 @@ function createSessionContextMenuOptions(options) {
     onRemoveFromGroup: opts.onRemoveFromGroup || defaultRemoveFromGroup,
     onMoveToGroup: opts.onMoveToGroup || defaultMoveToGroup,
     onVersionHistory: opts.onVersionHistory || defaultVersionHistory,
+    onExport: () => plugin.exportWorkspace(session.id),
     onPinWindowSize: canPin ? defaultPinWindowSize : void 0,
     onClearWindowSize: canClear ? defaultClearWindowSize : void 0
   };
@@ -14315,9 +14394,11 @@ var SessionManagerModal = class extends import_obsidian10.Modal {
         doCreate();
       }
     });
+    const toolbar = contentEl.createDiv({ cls: "wsmgr-manager-groups-toolbar" });
+    const importBtn = toolbar.createEl("button", { text: L2.cmdImportWorkspace, cls: "wsmgr-manager-group-add" });
+    importBtn.addEventListener("click", () => this.plugin.importWorkspace(() => this.renderList()));
     if (this.plugin.isGroupFeatureEnabled()) {
-      const groupsHeaderRow = contentEl.createDiv({ cls: "wsmgr-manager-groups-toolbar" });
-      const addGroupBtn = groupsHeaderRow.createEl("button", { text: L2.groupCreateNew, cls: "wsmgr-manager-group-add" });
+      const addGroupBtn = toolbar.createEl("button", { text: L2.groupCreateNew, cls: "wsmgr-manager-group-add" });
       addGroupBtn.addEventListener("click", () => {
         new RenameModal(
           this.plugin.app,
@@ -14896,6 +14977,7 @@ function buildWorkspaceMenu(plugin) {
     add(L2.contextRenameSession, "pencil", () => actions.onRename());
     add(L2.contextDuplicateSession, "copy", () => actions.onDuplicate());
     add(L2.contextVersionHistory, "history", () => actions.onVersionHistory());
+    add(L2.contextExportWorkspace, "download", () => actions.onExport());
     if (actions.onPinWindowSize) add(L2.contextPinWindowSize, PINNED_WINDOW_ICON, () => actions.onPinWindowSize());
     if (actions.onClearWindowSize) add(L2.contextClearWindowSize, "x-square", () => actions.onClearWindowSize());
     const groups = plugin.isGroupFeatureEnabled() ? plugin.getOrderedGroups() : [];
@@ -15120,7 +15202,7 @@ function normalizeWheelDeltaY(evt) {
 }
 function handleStatusBarWheel(plugin, evt, now) {
   if (!plugin.data.statusBarModScrollSwitch) return false;
-  const isMac = isMacPlatform21();
+  const isMac = isMacPlatform2();
   const cfg = getStatusBarScrollConfig(plugin.data);
   if (!matchesStatusBarScrollModifier(evt, isMac, plugin.data.statusBarScrollModifierMode)) return false;
   if (Math.abs(evt.deltaY || 0) <= Math.abs(evt.deltaX || 0)) return false;
@@ -15184,7 +15266,7 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
     this.host = plugin;
   }
   display() {
-    var _a;
+    var _a, _b, _c;
     const L2 = L;
     const { containerEl } = this;
     containerEl.empty();
@@ -15197,12 +15279,12 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
       const current = data.statusBarNameColorLight || "";
       if (current) cp.setValue(current);
       cp.onChange(async (value) => {
-        await this.host.session.setStatusBarNameColorLight(value);
+        await this.host.session.setSetting("statusBarNameColorLight", value);
         this.host.applyStatusNameColor();
       });
     }).addExtraButton(
       (b) => b.setIcon("rotate-ccw").setTooltip("Reset to theme default (" + STATUS_NAME_COLOR_FALLBACK + ")").onClick(async () => {
-        await this.host.session.setStatusBarNameColorLight("");
+        await this.host.session.setSetting("statusBarNameColorLight", "");
         this.host.applyStatusNameColor();
         this.display();
       })
@@ -15211,12 +15293,12 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
       const current = data.statusBarNameColorDark || "";
       if (current) cp.setValue(current);
       cp.onChange(async (value) => {
-        await this.host.session.setStatusBarNameColorDark(value);
+        await this.host.session.setSetting("statusBarNameColorDark", value);
         this.host.applyStatusNameColor();
       });
     }).addExtraButton(
       (b) => b.setIcon("rotate-ccw").setTooltip("Reset to theme default (" + STATUS_NAME_COLOR_FALLBACK + ")").onClick(async () => {
-        await this.host.session.setStatusBarNameColorDark("");
+        await this.host.session.setSetting("statusBarNameColorDark", "");
         this.host.applyStatusNameColor();
         this.display();
       })
@@ -15233,24 +15315,24 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
     );
     new import_obsidian15.Setting(containerEl).setName(L2.settingsWarnUnsavedSwitch).setDesc(L2.settingsWarnUnsavedSwitchDesc).addToggle(
       (t) => t.setValue(this.host.session.isWarnOnUnsavedSwitchEnabled()).onChange(async (v) => {
-        await this.host.session.setWarnOnUnsavedSwitch(v);
+        await this.host.session.setSetting("warnOnUnsavedSwitch", v);
       })
     );
     new import_obsidian15.Setting(containerEl).setName(L2.settingsHighlightUnsavedSessionChanges).setDesc(L2.settingsHighlightUnsavedSessionChangesDesc).addToggle(
       (t) => t.setValue(this.host.session.isUnsavedStatusBarHighlightEnabled()).onChange(async (v) => {
-        await this.host.session.setUnsavedStatusBarHighlight(v);
+        await this.host.session.setSetting("highlightUnsavedSessionChanges", v);
       })
     );
     new import_obsidian15.Setting(containerEl).setName("Unsaved highlight colour (light theme)").setDesc("Colour of the status bar when there are unsaved changes, using a light theme.").addColorPicker((cp) => {
       const current = data.unsavedHighlightColorLight || "";
       if (current) cp.setValue(current);
       cp.onChange(async (value) => {
-        await this.host.session.setUnsavedHighlightColorLight(value);
+        await this.host.session.setSetting("unsavedHighlightColorLight", value);
         this.host.applyUnsavedHighlightColor();
       });
     }).addExtraButton(
       (b) => b.setIcon("rotate-ccw").setTooltip("Reset to theme default (" + UNSAVED_COLOR_FALLBACK + ")").onClick(async () => {
-        await this.host.session.setUnsavedHighlightColorLight("");
+        await this.host.session.setSetting("unsavedHighlightColorLight", "");
         this.host.applyUnsavedHighlightColor();
         this.display();
       })
@@ -15259,12 +15341,12 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
       const current = data.unsavedHighlightColorDark || "";
       if (current) cp.setValue(current);
       cp.onChange(async (value) => {
-        await this.host.session.setUnsavedHighlightColorDark(value);
+        await this.host.session.setSetting("unsavedHighlightColorDark", value);
         this.host.applyUnsavedHighlightColor();
       });
     }).addExtraButton(
       (b) => b.setIcon("rotate-ccw").setTooltip("Reset to theme default (" + UNSAVED_COLOR_FALLBACK + ")").onClick(async () => {
-        await this.host.session.setUnsavedHighlightColorDark("");
+        await this.host.session.setSetting("unsavedHighlightColorDark", "");
         this.host.applyUnsavedHighlightColor();
         this.display();
       })
@@ -15351,11 +15433,20 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
     }
     new import_obsidian15.Setting(containerEl).setName(L2.settingsSessionOrder).setDesc(L2.settingsSessionOrderDesc).addButton(
       (b) => b.setButtonText(L2.settingsGroupSortAZ).onClick(async () => {
-        var _a2, _b;
+        var _a2, _b2;
         await this.host.session.sortSessionsByName();
-        (_b = (_a2 = this.host).updateStatusBar) == null ? void 0 : _b.call(_a2);
+        (_b2 = (_a2 = this.host).updateStatusBar) == null ? void 0 : _b2.call(_a2);
       })
     );
+    const exportable = this.host.session.getOrderedSessionsUnfiltered();
+    let exportId = ((_a = this.host.session.getActiveSession()) == null ? void 0 : _a.id) || ((_b = exportable[0]) == null ? void 0 : _b.id) || "";
+    new import_obsidian15.Setting(containerEl).setName(L2.settingsTransfer).setDesc(L2.settingsTransferDesc).addDropdown((d) => {
+      for (const s of exportable) d.addOption(s.id, s.name);
+      if (exportId) d.setValue(exportId);
+      d.onChange((v) => {
+        exportId = v;
+      });
+    }).addButton((b) => b.setButtonText(L2.settingsExportSessionsBtn).onClick(() => void this.host.exportWorkspace(exportId))).addButton((b) => b.setButtonText(L2.importWorkspaceBtn).onClick(() => this.host.importWorkspace(() => this.display())));
     new import_obsidian15.Setting(containerEl).setName("Ribbon").setHeading();
     if (this.host.canLockRibbon()) {
       const locked = this.host.session.isRibbonLocked();
@@ -15394,7 +15485,7 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
     }
     if (!this.host.session.isRibbonLocked()) {
       const allSessions = this.host.session.getOrderedSessionsUnfiltered();
-      let ribbonSourceId = allSessions.some((s) => s.id === data.activeSessionId) ? data.activeSessionId : ((_a = allSessions[0]) == null ? void 0 : _a.id) || "";
+      let ribbonSourceId = allSessions.some((s) => s.id === data.activeSessionId) ? data.activeSessionId : ((_c = allSessions[0]) == null ? void 0 : _c.id) || "";
       new import_obsidian15.Setting(containerEl).setName("Sync left ribbon").setDesc(
         "Copy the selected workspace's saved left ribbon (icon order and which icons are hidden) into every other workspace. A one-time copy; the lock above keeps the ribbon fixed instead."
       ).addDropdown((d) => {
@@ -15432,7 +15523,7 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
     }
     new import_obsidian15.Setting(containerEl).setName(L2.settingsMenuBarEnabled).setDesc(L2.settingsMenuBarEnabledDesc).addToggle(
       (t) => t.setValue(!!data.macMenuBarEnabled).onChange(async (v) => {
-        await this.host.session.setMacMenuBarEnabled(v);
+        await this.host.session.setSetting("macMenuBarEnabled", v);
         this.host.updateMacMenuBar();
         this.display();
       })
@@ -15444,12 +15535,12 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
         const current = data.menuBarNameColorLight || "";
         if (current) cp.setValue(current);
         cp.onChange(async (value) => {
-          await this.host.session.setMenuBarNameColorLight(value);
+          await this.host.session.setSetting("menuBarNameColorLight", value);
           this.host.updateMacMenuBar();
         });
       }).addExtraButton(
         (b) => b.setIcon("rotate-ccw").setTooltip("Reset to the native system colour").onClick(async () => {
-          await this.host.session.setMenuBarNameColorLight("");
+          await this.host.session.setSetting("menuBarNameColorLight", "");
           this.host.updateMacMenuBar();
           this.display();
         })
@@ -15460,12 +15551,12 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
         const current = data.menuBarNameColorDark || "";
         if (current) cp.setValue(current);
         cp.onChange(async (value) => {
-          await this.host.session.setMenuBarNameColorDark(value);
+          await this.host.session.setSetting("menuBarNameColorDark", value);
           this.host.updateMacMenuBar();
         });
       }).addExtraButton(
         (b) => b.setIcon("rotate-ccw").setTooltip("Reset to the native system colour").onClick(async () => {
-          await this.host.session.setMenuBarNameColorDark("");
+          await this.host.session.setSetting("menuBarNameColorDark", "");
           this.host.updateMacMenuBar();
           this.display();
         })
@@ -15473,17 +15564,17 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
     }
     new import_obsidian15.Setting(containerEl).setName(L2.settingsRestoreSidebars).setDesc(L2.settingsRestoreSidebarsDesc).addToggle(
       (t) => t.setValue(this.host.session.isSidebarRestoreEnabled()).onChange(async (v) => {
-        await this.host.session.setRestoreSidebars(v);
+        await this.host.session.setSetting("restoreSidebars", v);
       })
     );
     new import_obsidian15.Setting(containerEl).setName(L2.settingsNumberedSwitchCommands).setDesc(L2.settingsNumberedSwitchCommandsDesc).addToggle(
       (t) => t.setValue(data.numberedSwitchCommands !== false).onChange(async (v) => {
-        await this.host.session.setNumberedSwitchCommands(v);
+        await this.host.session.setSetting("numberedSwitchCommands", v);
       })
     );
     new import_obsidian15.Setting(containerEl).setName(L2.settingsVersionHistoryEnabled).setDesc(L2.settingsVersionHistoryEnabledDesc).addToggle(
       (t) => t.setValue(this.host.session.isVersionHistoryEnabled()).onChange(async (v) => {
-        await this.host.session.setVersionHistoryEnabled(v);
+        await this.host.session.setSetting("versionHistoryEnabled", v);
       })
     );
     new import_obsidian15.Setting(containerEl).setName(L2.settingsLanguage).addDropdown((d) => {
@@ -15499,6 +15590,7 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
 };
 
 // src/main.ts
+var STATUS_BAR_UPDATE_DELAY_MS = 100;
 var WorkspaceMgrPlugin = class extends import_obsidian16.Plugin {
   constructor() {
     super(...arguments);
@@ -15508,6 +15600,8 @@ var WorkspaceMgrPlugin = class extends import_obsidian16.Plugin {
     /** Applies the ribbon lock; null on phones or if the ribbon internals are missing. */
     this.ribbonLockCtl = null;
     this.menuBarRecheckTimers = [];
+    this.statusBarTimer = null;
+    this.unloaded = false;
     // Status-bar scroll state (consumed by statusbar-controller).
     this.statusBarScrollDelta = 0;
     this.statusBarScrollEventAt = 0;
@@ -15518,9 +15612,9 @@ var WorkspaceMgrPlugin = class extends import_obsidian16.Plugin {
   }
   async onload() {
     this.layoutAdapter = createLayoutAdapter(this.app);
-    this.session = new SessionService();
-    this.persistence = new PersistenceService();
-    this.frontmatterCtl = new FrontmatterController();
+    this.session = new SessionService(this.sessionDeps());
+    this.persistence = new PersistenceService(this.persistenceDeps());
+    this.frontmatterCtl = new FrontmatterController(this.frontmatterDeps());
     this.persistence.app = this.app;
     this.persistence.manifest = { id: this.manifest.id, dir: this.manifest.dir || "" };
     this.persistence.platform = import_obsidian16.Platform;
@@ -15540,7 +15634,6 @@ var WorkspaceMgrPlugin = class extends import_obsidian16.Plugin {
         });
       }
     }
-    this.wireServices();
     resolveLocale(this.data.language || "auto");
     setupStatusBar(this);
     this.applyStatusNameColor();
@@ -15557,13 +15650,18 @@ var WorkspaceMgrPlugin = class extends import_obsidian16.Plugin {
         var _a;
         this.session.noteStartupLayoutChange();
         (_a = this.ribbonLockCtl) == null ? void 0 : _a.noteLayoutChange();
-        this.updateStatusBar();
+        this.scheduleStatusBarUpdate();
       })
     );
     this.registerEvent(
       this.app.workspace.on("active-leaf-change", () => {
         if (this.isSwitchingSession) return;
-        setTimeout(() => this.updateStatusBar(), 0);
+        this.scheduleStatusBarUpdate();
+      })
+    );
+    this.registerEvent(
+      this.app.workspace.on("quit", (tasks) => {
+        tasks.addPromise(this.persistence.flushPendingPersistence());
       })
     );
     this.registerDomEvent(window, "focus", () => {
@@ -15576,7 +15674,6 @@ var WorkspaceMgrPlugin = class extends import_obsidian16.Plugin {
     );
     this.session.syncSessionCommands();
     this.registerCommands();
-    this.frontmatterCtl.registerFrontmatterListeners();
     this.addRibbonIcon("panels-top-left", L.ribbonTooltip, (evt) => {
       openWorkspaceMenu(this, evt);
     });
@@ -15584,7 +15681,9 @@ var WorkspaceMgrPlugin = class extends import_obsidian16.Plugin {
     this.session.startStartupSettleWindow();
     this.app.workspace.onLayoutReady(() => {
       var _a;
+      if (this.unloaded) return;
       this.session.ensureDefaultSession();
+      this.frontmatterCtl.registerFrontmatterListeners();
       (_a = this.ribbonLockCtl) == null ? void 0 : _a.start();
       void this.session.scheduleStartupFlush();
       if (this.session.isVersionHistoryEnabled()) this.session.startHistorySnapshotTimer();
@@ -15607,11 +15706,13 @@ var WorkspaceMgrPlugin = class extends import_obsidian16.Plugin {
     void this.persistence.persistData();
   }
   onunload() {
-    var _a;
-    this.session.stopHistorySnapshotTimer();
-    this.persistence.clearSessionStorageSyncTimers();
-    this.session.clearSessionSwitchNotice();
-    (_a = this.ribbonLockCtl) == null ? void 0 : _a.stop();
+    var _a, _b, _c;
+    this.unloaded = true;
+    (_a = this.session) == null ? void 0 : _a.dispose();
+    void ((_b = this.persistence) == null ? void 0 : _b.flushPendingPersistence());
+    (_c = this.ribbonLockCtl) == null ? void 0 : _c.stop();
+    if (this.statusBarTimer !== null) window.clearTimeout(this.statusBarTimer);
+    this.statusBarTimer = null;
     for (const timer of this.menuBarRecheckTimers) window.clearTimeout(timer);
     this.menuBarRecheckTimers = [];
     if (this.menuBarAdapter) {
@@ -15620,54 +15721,82 @@ var WorkspaceMgrPlugin = class extends import_obsidian16.Plugin {
     }
   }
   // ------------------------------------------------------------------
-  // Wiring: route core collaborator seams to Obsidian behavior
+  // Wiring: what the core services need from Obsidian and each other
   // ------------------------------------------------------------------
-  wireServices() {
-    const s = this.session;
-    const p = this.persistence;
-    s.persistData = () => p.persistData();
-    s.updateStatusBar = () => this.updateStatusBar();
-    s.addCommand = (cmd) => this.addCommand(cmd);
-    s.removeCommand = (id2) => this.removeCommand(id2);
-    s.notify = (m) => {
-      new import_obsidian16.Notice(m);
+  // Each dependency object is checked against a required interface, so a
+  // missing collaborator fails to compile.
+  sessionDeps() {
+    return {
+      ...NO_SWITCH_OVERLAY,
+      persistData: () => this.persistence.persistData(),
+      updateStatusBar: () => this.updateStatusBar(),
+      addCommand: (cmd) => this.addCommand(cmd),
+      removeCommand: (id2) => this.removeCommand(id2),
+      notify: (m) => {
+        new import_obsidian16.Notice(m);
+      },
+      showTimedNotice: (m, durationMs) => new import_obsidian16.Notice(m, durationMs),
+      // Confine layout internals to the adapter. While the ribbon is locked,
+      // every layout read (so every save) and every layout load carries the
+      // pinned ribbon instead of whatever snapshot it held.
+      getCurrentWorkspaceLayout: () => this.stampLockedRibbon(this.layoutAdapter.getLayout()),
+      changeWorkspaceLayout: (layout) => this.layoutAdapter.changeLayout(this.stampLockedRibbon(layout)),
+      onLayoutApplied: () => this.frontmatterCtl.markCurrentFrontmatterFilesLoaded(),
+      restoreWindowBounds: (bounds) => {
+        var _a;
+        return (_a = this.windowAdapter) == null ? void 0 : _a.applyBounds(bounds, this.session.getWindowRestoreMode());
+      },
+      hasBlockingSwitchUi: () => !!document.querySelector(".wsmgr-confirm-buttons"),
+      promptSessionName: ({ onSubmit, ...options }) => new RenameModal(this.app, "", onSubmit, options).open(),
+      openUnsavedSwitchModal: (message, onSave, onDiscard, onCancel) => new UnsavedSwitchModal(this.app, message, onSave, onDiscard, onCancel).open()
     };
-    s.getCurrentWorkspaceLayout = () => this.stampLockedRibbon(this.layoutAdapter.getLayout());
-    s.changeWorkspaceLayout = (layout) => this.layoutAdapter.changeLayout(this.stampLockedRibbon(layout));
-    s.restoreWindowBounds = (bounds) => {
-      var _a;
-      return (_a = this.windowAdapter) == null ? void 0 : _a.applyBounds(bounds, s.getWindowRestoreMode());
+  }
+  persistenceDeps() {
+    return {
+      syncSessionOrder: () => this.session.syncSessionOrder(),
+      normalizeGroupFeatureState: () => this.session.normalizeGroupFeatureState(),
+      updateStatusBar: () => this.updateStatusBar(),
+      syncSessionCommands: () => this.session.syncSessionCommands(),
+      clearVersionHistoryEntries: () => this.session.clearVersionHistoryEntries(),
+      resetSessionsToDefault: () => this.session.resetSessionsToDefault(),
+      notify: (m) => {
+        new import_obsidian16.Notice(m);
+      },
+      saveSettings: () => this.saveData(this.persistence.buildDataJsonPayload())
     };
-    s.hasBlockingSwitchUi = () => !!document.querySelector(".wsmgr-confirm-buttons");
-    s.promptSessionName = (opts) => {
-      new RenameModal(this.app, "", opts.onSubmit, {
-        title: opts.title,
-        placeholder: opts.placeholder,
-        buttonText: opts.buttonText,
-        skipButtonText: opts.skipButtonText,
-        emptyNotice: opts.emptyNotice,
-        onSkip: opts.onSkip
-      }).open();
+  }
+  frontmatterDeps() {
+    const session = this.session;
+    return {
+      registerEvent: (ref) => this.registerEvent(ref),
+      get isSwitchingSession() {
+        return session.isSwitchingSession;
+      },
+      getStartupSettleRemainingMs: () => session.getStartupSettleRemainingMs(),
+      saveCurrentLayoutAsSessionName: (name, options) => session.saveCurrentLayoutAsSessionName(name, options),
+      isGroupFeatureEnabled: () => session.isGroupFeatureEnabled(),
+      setActiveGroup: (groupId) => session.setActiveGroup(groupId),
+      switchSession: (sessionId) => session.switchSession(sessionId)
     };
-    s.openUnsavedSwitchModal = (message, onSave, onDiscard, onCancel) => {
-      new UnsavedSwitchModal(this.app, message, onSave, onDiscard, onCancel).open();
-    };
-    p.syncSessionOrder = () => s.syncSessionOrder();
-    p.normalizeGroupFeatureState = () => s.normalizeGroupFeatureState();
-    p.updateStatusBar = () => this.updateStatusBar();
-    p.syncSessionCommands = () => s.syncSessionCommands();
-    p.normalizeGroupTabOrder = (order) => s.normalizeGroupTabOrder(order);
-    p.clearVersionHistoryEntries = () => s.clearVersionHistoryEntries();
-    p.resetSessionsToDefault = () => s.resetSessionsToDefault();
-    p.notify = (m) => {
-      new import_obsidian16.Notice(m);
-    };
-    p.saveSettings = () => this.saveData(this.persistence.buildDataJsonPayload());
   }
   // ------------------------------------------------------------------
   // Status bar
   // ------------------------------------------------------------------
+  /**
+   * Coalesce the re-renders of a burst of layout events; each one may compare
+   * the whole live layout with the saved one. The menu-bar item is re-asserted
+   * at once, as Obsidian drops it on these same events.
+   */
+  scheduleStatusBarUpdate() {
+    this.refreshMacMenuBar();
+    if (this.statusBarTimer !== null) return;
+    this.statusBarTimer = window.setTimeout(() => {
+      this.statusBarTimer = null;
+      if (!this.isSwitchingSession) this.updateStatusBar();
+    }, STATUS_BAR_UPDATE_DELAY_MS);
+  }
   updateStatusBar() {
+    if (this.unloaded) return;
     renderStatusBar({
       statusBarEl: this.statusBarEl,
       getActiveSession: () => this.session.getActiveSession(),
@@ -15713,12 +15842,12 @@ var WorkspaceMgrPlugin = class extends import_obsidian16.Plugin {
     if (!this.menuBarAdapter) return;
     const session = this.session.getActiveSession();
     const vaultName = this.app.vault.getName();
-    const color = menuBarNameColorValue(
+    const color2 = menuBarNameColorValue(
       this.data.menuBarNameColorLight,
       this.data.menuBarNameColorDark,
       this.isDarkTheme()
     );
-    this.menuBarAdapter.setTitle(session ? `${vaultName} - ${session.name}` : vaultName, color);
+    this.menuBarAdapter.setTitle(session ? `${vaultName} - ${session.name}` : vaultName, color2);
   }
   isDarkTheme() {
     return document.body.classList.contains("theme-dark");
@@ -15760,6 +15889,17 @@ var WorkspaceMgrPlugin = class extends import_obsidian16.Plugin {
       name: L2.cmdSaveCurrentNoteNameAsSession,
       callback: () => void this.saveCurrentNoteNameAsSession()
     });
+    this.addCommand({
+      id: "export-workspace",
+      name: L2.cmdExportWorkspace,
+      checkCallback: (checking) => {
+        const session = this.session.getActiveSession();
+        if (!session) return false;
+        if (!checking) void this.exportWorkspace(session.id);
+        return true;
+      }
+    });
+    this.addCommand({ id: "import-workspace", name: L2.cmdImportWorkspace, callback: () => this.importWorkspace() });
     this.addCommand({ id: "reload-session", name: L2.cmdReloadCurrentWithoutSaving, callback: () => void this.session.reloadCurrentSessionWithoutSaving() });
     this.addCommand({ id: "quick-restore-history", name: L2.historyRestore, callback: () => void this.session.quickRestoreLatestHistory() });
     this.addCommand({ id: "toggle-auto-save", name: L2.cmdToggleAutoSave, callback: () => void this.session.toggleAutoSaveOnSwitch({ notify: true }) });
@@ -15941,7 +16081,7 @@ var WorkspaceMgrPlugin = class extends import_obsidian16.Plugin {
     return this.session.toggleAutoSaveOnSwitch(options);
   }
   setVersionHistoryEnabled(enabled) {
-    return this.session.setVersionHistoryEnabled(enabled);
+    return this.session.setSetting("versionHistoryEnabled", enabled);
   }
   switchRelativeFromStatusBar(offset) {
     return this.session.switchRelativeFromStatusBar(offset);
@@ -15982,6 +16122,31 @@ var WorkspaceMgrPlugin = class extends import_obsidian16.Plugin {
   saveCurrentNoteNameAsSession() {
     return this.frontmatterCtl.saveCurrentNoteNameAsSession();
   }
+  /** Save one workspace (its last saved layout) to a file the user chooses. */
+  async exportWorkspace(sessionId) {
+    var _a;
+    const name = ((_a = this.data.sessions[sessionId]) == null ? void 0 : _a.name) || "";
+    const file = this.session.exportSession(sessionId);
+    if (!file) {
+      new import_obsidian16.Notice(L.workspaceExportEmpty(name));
+      return;
+    }
+    try {
+      const path = await saveExportFile(this.app, file.fileName, file.content);
+      if (path) new import_obsidian16.Notice(L.workspaceExported(name, path));
+    } catch (error) {
+      console.error("[workspace-mgr] export failed", error);
+      new import_obsidian16.Notice(L.workspaceExportFailed(name));
+    }
+  }
+  /** Add a workspace from an export file the user picks; does not switch to it. */
+  importWorkspace(onImported) {
+    pickImportFile(async (file) => {
+      const name = await this.session.importSession(await file.text());
+      new import_obsidian16.Notice(name === null ? L.workspaceImportInvalid(file.name) : L.workspaceImported(name));
+      if (name !== null) onImported == null ? void 0 : onImported();
+    });
+  }
   /** Rename the active session via a prompt modal. */
   renameCurrentSession() {
     const session = this.session.getActiveSession();
@@ -16004,7 +16169,8 @@ var WorkspaceMgrPlugin = class extends import_obsidian16.Plugin {
           title: L.nameSessionTitle,
           placeholder: L.nameSessionPlaceholder,
           buttonText: L.saveInline,
-          emptyNotice: L.emptyName
+          emptyNotice: L.emptyName,
+          onCancel: () => resolve(false)
         }
       ).open();
     });

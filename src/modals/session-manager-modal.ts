@@ -26,6 +26,7 @@ interface ManagerPlugin {
     createSessionValidated(name: string): Promise<{ created: boolean }>;
     addSessionToGroup(sessionId: string, groupId: string): Promise<boolean>;
     removeSessionFromGroup(sessionId: string, groupId: string): Promise<boolean>;
+    importWorkspace(onImported?: () => void): void;
     updateStatusBar(): void;
 }
 
@@ -90,9 +91,11 @@ export default class SessionManagerModal extends Modal {
             }
         });
 
+        const toolbar = contentEl.createDiv({ cls: 'wsmgr-manager-groups-toolbar' });
+        const importBtn = toolbar.createEl('button', { text: L.cmdImportWorkspace, cls: 'wsmgr-manager-group-add' });
+        importBtn.addEventListener('click', () => this.plugin.importWorkspace(() => this.renderList()));
         if (this.plugin.isGroupFeatureEnabled()) {
-            const groupsHeaderRow = contentEl.createDiv({ cls: 'wsmgr-manager-groups-toolbar' });
-            const addGroupBtn = groupsHeaderRow.createEl('button', { text: L.groupCreateNew, cls: 'wsmgr-manager-group-add' });
+            const addGroupBtn = toolbar.createEl('button', { text: L.groupCreateNew, cls: 'wsmgr-manager-group-add' });
             addGroupBtn.addEventListener('click', () => {
                 new RenameModal(
                     this.plugin.app,

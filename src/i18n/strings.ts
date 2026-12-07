@@ -384,4 +384,19 @@ export interface Strings {
     ribbonLockUnlocked: string;
     ribbonLockRevertedNotice: string;
     ribbonLockUnknownNotice: LocaleFn;
+    switchInProgress: string;
+    layoutLoadFailed: LocaleFn;
+    mirrorWriteFailed: string;
+    backupWriteFailed: string;
+    cmdExportWorkspace: string;
+    cmdImportWorkspace: string;
+    contextExportWorkspace: string;
+    settingsTransfer: string;
+    settingsTransferDesc: string;
+    importWorkspaceBtn: string;
+    workspaceExported: LocaleFn;
+    workspaceExportEmpty: LocaleFn;
+    workspaceExportFailed: LocaleFn;
+    workspaceImported: LocaleFn;
+    workspaceImportInvalid: LocaleFn;
 }

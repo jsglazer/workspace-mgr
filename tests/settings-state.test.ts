@@ -1,10 +1,10 @@
 import { describe, test, expect } from 'vitest';
-import { SessionService } from '../src/core/session-service';
 import type { SessionData } from '../src/core/types';
+import { makeSessionService } from './helpers/services';
 
 // Ported from reference tests/settings-state.test.js.
 function createService(initialData: Partial<SessionData> = {}) {
-    const svc = new SessionService();
+    const svc = makeSessionService();
     svc.data = Object.assign(
         { statusBarActions: null, numberedSwitchCommands: true, versionHistoryEnabled: true },
         initialData,
@@ -40,14 +40,14 @@ describe('settings-state', () => {
 
     test('can skip persistence for batch callers', async () => {
         const { svc, counters } = createService();
-        await svc.setWarnOnUnsavedSwitch(false, { persist: false });
+        await svc.setSetting('warnOnUnsavedSwitch', false, { persist: false });
         expect(svc.data.warnOnUnsavedSwitch).toBe(false);
         expect(counters.persistCalls).toBe(0);
     });
 
     test('keeps status bar highlight side effects together', async () => {
         const { svc, counters } = createService();
-        await svc.setUnsavedStatusBarHighlight(false);
+        await svc.setSetting('highlightUnsavedSessionChanges', false);
         expect(svc.data.highlightUnsavedSessionChanges).toBe(false);
         expect(counters.statusBarUpdates).toBe(1);
         expect(counters.persistCalls).toBe(1);
@@ -55,7 +55,7 @@ describe('settings-state', () => {
 
     test('syncs commands when numbered command setting changes', async () => {
         const { svc, counters } = createService();
-        await svc.setNumberedSwitchCommands(false);
+        await svc.setSetting('numberedSwitchCommands', false);
         expect(svc.data.numberedSwitchCommands).toBe(false);
         expect(counters.commandSyncs).toBe(1);
         expect(counters.persistCalls).toBe(1);
@@ -63,15 +63,15 @@ describe('settings-state', () => {
 
     test('stores sidebar restore preference', async () => {
         const { svc, counters } = createService({ restoreSidebars: true });
-        await svc.setRestoreSidebars(false);
+        await svc.setSetting('restoreSidebars', false);
         expect(svc.data.restoreSidebars).toBe(false);
         expect(counters.persistCalls).toBe(1);
     });
 
     test('stores light/dark status-bar name colours independently', async () => {
         const { svc, counters } = createService();
-        await svc.setStatusBarNameColorLight('#ff0000');
-        await svc.setStatusBarNameColorDark('#00ff00');
+        await svc.setSetting('statusBarNameColorLight', '#ff0000');
+        await svc.setSetting('statusBarNameColorDark', '#00ff00');
         expect(svc.data.statusBarNameColorLight).toBe('#ff0000');
         expect(svc.data.statusBarNameColorDark).toBe('#00ff00');
         expect(counters.persistCalls).toBe(2);
@@ -79,8 +79,8 @@ describe('settings-state', () => {
 
     test('stores light/dark unsaved-highlight colours independently', async () => {
         const { svc, counters } = createService();
-        await svc.setUnsavedHighlightColorLight('#111111');
-        await svc.setUnsavedHighlightColorDark('#222222');
+        await svc.setSetting('unsavedHighlightColorLight', '#111111');
+        await svc.setSetting('unsavedHighlightColorDark', '#222222');
         expect(svc.data.unsavedHighlightColorLight).toBe('#111111');
         expect(svc.data.unsavedHighlightColorDark).toBe('#222222');
         expect(counters.persistCalls).toBe(2);
@@ -88,9 +88,9 @@ describe('settings-state', () => {
 
     test('starts and stops version history timer with the setting', async () => {
         const { svc, counters } = createService();
-        await svc.setVersionHistoryEnabled(false);
-        await svc.setVersionHistoryEnabled(true);
-        await svc.setVersionHistorySnapshotInterval('10');
+        await svc.setSetting('versionHistoryEnabled', false);
+        await svc.setSetting('versionHistoryEnabled', true);
+        await svc.setSetting('versionHistorySnapshotInterval', '10');
         expect(svc.data.versionHistoryEnabled).toBe(true);
         expect(svc.data.versionHistorySnapshotInterval).toBe(10);
         expect(counters.historyStops).toBe(1);

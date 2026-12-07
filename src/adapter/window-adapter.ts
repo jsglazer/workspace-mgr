@@ -42,7 +42,6 @@ interface ResolvedElectron {
 function resolveElectron(): ResolvedElectron | null {
     for (const moduleName of ['@electron/remote', 'electron']) {
         try {
-            // eslint-disable-next-line @typescript-eslint/no-var-requires
             const mod = require(moduleName) as Record<string, unknown>;
             const remote = (mod.remote as Record<string, unknown> | undefined) || mod;
             const getCurrentWindow = remote.getCurrentWindow as (() => BrowserWindowLike | null) | undefined;

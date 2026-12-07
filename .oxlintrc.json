@@ -1,0 +1,8 @@
+{
+    "$schema": "./node_modules/oxlint/configuration_schema.json",
+    "rules": {
+        // The services merge their required dependency interface into the class on purpose.
+        "typescript/no-unsafe-declaration-merging": "off"
+    },
+    "overrides": [{ "files": ["tests/**"], "rules": { "typescript/no-this-alias": "off" } }]
+}

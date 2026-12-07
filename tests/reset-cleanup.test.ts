@@ -1,8 +1,7 @@
 import { describe, test, expect } from 'vitest';
-import { PersistenceService } from '../src/core/persistence-service';
-import { SessionService } from '../src/core/session-service';
 import type { AppLike } from '../src/core/host';
 import type { SessionData } from '../src/core/types';
+import { makeSessionService, makePersistenceService } from './helpers/services';
 
 // Ported from reference tests/reset-cleanup.test.js. Backup paths are adapted to
 // the new plugin storage location (the storage move is a settled constraint);
@@ -12,7 +11,7 @@ import type { SessionData } from '../src/core/types';
 const DIR = '.obsidian/plugins/workspace-mgr';
 
 function createService(options: { files?: string[]; data?: Partial<SessionData> } = {}) {
-    const svc = new PersistenceService();
+    const svc = makePersistenceService();
     svc.manifest = { id: 'workspace-mgr', dir: DIR };
     const existingFiles = new Set(options.files || []);
     const removedFiles: string[] = [];
@@ -45,7 +44,7 @@ function createService(options: { files?: string[]; data?: Partial<SessionData> 
         return Promise.resolve(true);
     };
     // Wire the real version-history clearing via a SessionService over the same data.
-    const session = new SessionService();
+    const session = makeSessionService();
     session.data = svc.data;
     svc.clearVersionHistoryEntries = () => session.clearVersionHistoryEntries();
 

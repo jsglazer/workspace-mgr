@@ -3,7 +3,6 @@
 // Language data table for "en", verbatim from the reference plugin.
 // Do not hand-edit; regenerate to update. (Type-checking is disabled because
 // these are translated string tables, not logic.)
-import { ruPlural, arPlural, isMacPlatform, platformLabel, modifiedClickLabel } from '../helpers';
 
 const note = {
 
@@ -402,6 +401,21 @@ const main = {
         ribbonLockUnlocked: 'Ribbon unlocked.',
         ribbonLockRevertedNotice: "Ribbon is locked — use 'Update locked ribbon from current' to keep changes",
         ribbonLockUnknownNotice: function (names) { return 'New ribbon icons, not in the locked ribbon, were added at the end: ' + names + ". Use 'Update locked ribbon from current' to include them."; },
+        switchInProgress: 'A workspace is still loading. Try again in a moment.',
+        layoutLoadFailed: function (n) { return 'Could not load the layout of "' + n + '". The current workspace stays active.'; },
+        mirrorWriteFailed: 'Workspace Manager could not write its local files, so version history may be lost. See the developer console for details.',
+        backupWriteFailed: 'Workspace Manager could not write its hourly backup. See the developer console for details.',
+        cmdExportWorkspace: 'Export current workspace to file',
+        cmdImportWorkspace: 'Import workspace from file',
+        contextExportWorkspace: 'Export workspace to file',
+        settingsTransfer: 'Export and import a workspace',
+        settingsTransferDesc: 'Save one workspace (its last saved layout and pinned window size) to a file, or add a workspace from such a file. Importing never replaces an existing workspace.',
+        importWorkspaceBtn: 'Import',
+        workspaceExported: function (n, path) { return 'Exported "' + n + '" to ' + path; },
+        workspaceExportEmpty: function (n) { return '"' + n + '" has no saved layout to export.'; },
+        workspaceExportFailed: function (n) { return 'Could not export "' + n + '".'; },
+        workspaceImported: function (n) { return 'Imported workspace "' + n + '"'; },
+        workspaceImportInvalid: function (file) { return file + ' is not a Workspace Manager export.'; },
 };
 
 const restore = {

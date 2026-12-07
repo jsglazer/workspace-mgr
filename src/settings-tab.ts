@@ -26,6 +26,8 @@ export interface SettingsHost {
     canLockRibbon(): boolean;
     lockRibbon(): Promise<boolean>;
     unlockRibbon(): Promise<boolean>;
+    exportWorkspace(sessionId: string): Promise<void>;
+    importWorkspace(onImported?: () => void): void;
 }
 
 export class WorkspaceMgrSettingTab extends PluginSettingTab {
@@ -56,7 +58,7 @@ export class WorkspaceMgrSettingTab extends PluginSettingTab {
                 const current = (data.statusBarNameColorLight as string) || '';
                 if (current) cp.setValue(current);
                 cp.onChange(async (value) => {
-                    await this.host.session.setStatusBarNameColorLight(value);
+                    await this.host.session.setSetting('statusBarNameColorLight', value);
                     this.host.applyStatusNameColor();
                 });
             })
@@ -65,7 +67,7 @@ export class WorkspaceMgrSettingTab extends PluginSettingTab {
                     .setIcon('rotate-ccw')
                     .setTooltip('Reset to theme default (' + STATUS_NAME_COLOR_FALLBACK + ')')
                     .onClick(async () => {
-                        await this.host.session.setStatusBarNameColorLight('');
+                        await this.host.session.setSetting('statusBarNameColorLight', '');
                         this.host.applyStatusNameColor();
                         this.display();
                     }),
@@ -78,7 +80,7 @@ export class WorkspaceMgrSettingTab extends PluginSettingTab {
                 const current = (data.statusBarNameColorDark as string) || '';
                 if (current) cp.setValue(current);
                 cp.onChange(async (value) => {
-                    await this.host.session.setStatusBarNameColorDark(value);
+                    await this.host.session.setSetting('statusBarNameColorDark', value);
                     this.host.applyStatusNameColor();
                 });
             })
@@ -87,7 +89,7 @@ export class WorkspaceMgrSettingTab extends PluginSettingTab {
                     .setIcon('rotate-ccw')
                     .setTooltip('Reset to theme default (' + STATUS_NAME_COLOR_FALLBACK + ')')
                     .onClick(async () => {
-                        await this.host.session.setStatusBarNameColorDark('');
+                        await this.host.session.setSetting('statusBarNameColorDark', '');
                         this.host.applyStatusNameColor();
                         this.display();
                     }),
@@ -119,7 +121,7 @@ export class WorkspaceMgrSettingTab extends PluginSettingTab {
             .setDesc(L.settingsWarnUnsavedSwitchDesc)
             .addToggle((t) =>
                 t.setValue(this.host.session.isWarnOnUnsavedSwitchEnabled()).onChange(async (v) => {
-                    await this.host.session.setWarnOnUnsavedSwitch(v);
+                    await this.host.session.setSetting('warnOnUnsavedSwitch', v);
                 }),
             );
 
@@ -129,7 +131,7 @@ export class WorkspaceMgrSettingTab extends PluginSettingTab {
             .setDesc(L.settingsHighlightUnsavedSessionChangesDesc)
             .addToggle((t) =>
                 t.setValue(this.host.session.isUnsavedStatusBarHighlightEnabled()).onChange(async (v) => {
-                    await this.host.session.setUnsavedStatusBarHighlight(v);
+                    await this.host.session.setSetting('highlightUnsavedSessionChanges', v);
                 }),
             );
 
@@ -140,7 +142,7 @@ export class WorkspaceMgrSettingTab extends PluginSettingTab {
                 const current = (data.unsavedHighlightColorLight as string) || '';
                 if (current) cp.setValue(current);
                 cp.onChange(async (value) => {
-                    await this.host.session.setUnsavedHighlightColorLight(value);
+                    await this.host.session.setSetting('unsavedHighlightColorLight', value);
                     this.host.applyUnsavedHighlightColor();
                 });
             })
@@ -149,7 +151,7 @@ export class WorkspaceMgrSettingTab extends PluginSettingTab {
                     .setIcon('rotate-ccw')
                     .setTooltip('Reset to theme default (' + UNSAVED_COLOR_FALLBACK + ')')
                     .onClick(async () => {
-                        await this.host.session.setUnsavedHighlightColorLight('');
+                        await this.host.session.setSetting('unsavedHighlightColorLight', '');
                         this.host.applyUnsavedHighlightColor();
                         this.display();
                     }),
@@ -162,7 +164,7 @@ export class WorkspaceMgrSettingTab extends PluginSettingTab {
                 const current = (data.unsavedHighlightColorDark as string) || '';
                 if (current) cp.setValue(current);
                 cp.onChange(async (value) => {
-                    await this.host.session.setUnsavedHighlightColorDark(value);
+                    await this.host.session.setSetting('unsavedHighlightColorDark', value);
                     this.host.applyUnsavedHighlightColor();
                 });
             })
@@ -171,7 +173,7 @@ export class WorkspaceMgrSettingTab extends PluginSettingTab {
                     .setIcon('rotate-ccw')
                     .setTooltip('Reset to theme default (' + UNSAVED_COLOR_FALLBACK + ')')
                     .onClick(async () => {
-                        await this.host.session.setUnsavedHighlightColorDark('');
+                        await this.host.session.setSetting('unsavedHighlightColorDark', '');
                         this.host.applyUnsavedHighlightColor();
                         this.display();
                     }),
@@ -288,6 +290,22 @@ export class WorkspaceMgrSettingTab extends PluginSettingTab {
                     this.host.updateStatusBar?.();
                 }),
             );
+
+        // --- Export / import one workspace ---
+        const exportable = this.host.session.getOrderedSessionsUnfiltered();
+        let exportId = this.host.session.getActiveSession()?.id || exportable[0]?.id || '';
+        new Setting(containerEl)
+            .setName(L.settingsTransfer)
+            .setDesc(L.settingsTransferDesc)
+            .addDropdown((d) => {
+                for (const s of exportable) d.addOption(s.id, s.name);
+                if (exportId) d.setValue(exportId);
+                d.onChange((v) => {
+                    exportId = v;
+                });
+            })
+            .addButton((b) => b.setButtonText(L.settingsExportSessionsBtn).onClick(() => void this.host.exportWorkspace(exportId)))
+            .addButton((b) => b.setButtonText(L.importWorkspaceBtn).onClick(() => this.host.importWorkspace(() => this.display())));
 
         // --- Ribbon ---
         new Setting(containerEl).setName('Ribbon').setHeading();
@@ -412,7 +430,7 @@ export class WorkspaceMgrSettingTab extends PluginSettingTab {
             .setDesc(L.settingsMenuBarEnabledDesc)
             .addToggle((t) =>
                 t.setValue(!!data.macMenuBarEnabled).onChange(async (v) => {
-                    await this.host.session.setMacMenuBarEnabled(v);
+                    await this.host.session.setSetting('macMenuBarEnabled', v);
                     this.host.updateMacMenuBar();
                     this.display();
                 }),
@@ -429,7 +447,7 @@ export class WorkspaceMgrSettingTab extends PluginSettingTab {
                     const current = (data.menuBarNameColorLight as string) || '';
                     if (current) cp.setValue(current);
                     cp.onChange(async (value) => {
-                        await this.host.session.setMenuBarNameColorLight(value);
+                        await this.host.session.setSetting('menuBarNameColorLight', value);
                         this.host.updateMacMenuBar();
                     });
                 })
@@ -438,7 +456,7 @@ export class WorkspaceMgrSettingTab extends PluginSettingTab {
                         .setIcon('rotate-ccw')
                         .setTooltip('Reset to the native system colour')
                         .onClick(async () => {
-                            await this.host.session.setMenuBarNameColorLight('');
+                            await this.host.session.setSetting('menuBarNameColorLight', '');
                             this.host.updateMacMenuBar();
                             this.display();
                         }),
@@ -454,7 +472,7 @@ export class WorkspaceMgrSettingTab extends PluginSettingTab {
                     const current = (data.menuBarNameColorDark as string) || '';
                     if (current) cp.setValue(current);
                     cp.onChange(async (value) => {
-                        await this.host.session.setMenuBarNameColorDark(value);
+                        await this.host.session.setSetting('menuBarNameColorDark', value);
                         this.host.updateMacMenuBar();
                     });
                 })
@@ -463,7 +481,7 @@ export class WorkspaceMgrSettingTab extends PluginSettingTab {
                         .setIcon('rotate-ccw')
                         .setTooltip('Reset to the native system colour')
                         .onClick(async () => {
-                            await this.host.session.setMenuBarNameColorDark('');
+                            await this.host.session.setSetting('menuBarNameColorDark', '');
                             this.host.updateMacMenuBar();
                             this.display();
                         }),
@@ -476,7 +494,7 @@ export class WorkspaceMgrSettingTab extends PluginSettingTab {
             .setDesc(L.settingsRestoreSidebarsDesc)
             .addToggle((t) =>
                 t.setValue(this.host.session.isSidebarRestoreEnabled()).onChange(async (v) => {
-                    await this.host.session.setRestoreSidebars(v);
+                    await this.host.session.setSetting('restoreSidebars', v);
                 }),
             );
 
@@ -486,7 +504,7 @@ export class WorkspaceMgrSettingTab extends PluginSettingTab {
             .setDesc(L.settingsNumberedSwitchCommandsDesc)
             .addToggle((t) =>
                 t.setValue(data.numberedSwitchCommands !== false).onChange(async (v) => {
-                    await this.host.session.setNumberedSwitchCommands(v);
+                    await this.host.session.setSetting('numberedSwitchCommands', v);
                 }),
             );
 
@@ -496,7 +514,7 @@ export class WorkspaceMgrSettingTab extends PluginSettingTab {
             .setDesc(L.settingsVersionHistoryEnabledDesc)
             .addToggle((t) =>
                 t.setValue(this.host.session.isVersionHistoryEnabled()).onChange(async (v) => {
-                    await this.host.session.setVersionHistoryEnabled(v);
+                    await this.host.session.setSetting('versionHistoryEnabled', v);
                 }),
             );
 

@@ -11,19 +11,25 @@ vi.mock('obsidian', () => ({
 }));
 
 import * as i18n from '../src/i18n';
-import { FrontmatterController } from '../src/frontmatter';
+import type { FrontmatterController, FrontmatterDeps } from '../src/frontmatter';
+import { makeFrontmatterController } from './helpers/services';
 
 beforeAll(() => {
     i18n.resolveLocale('en');
 });
 
-function createController(appOverrides: Record<string, unknown> = {}): FrontmatterController {
-    const c = new FrontmatterController();
-    c.isSwitchingSession = false;
-    c.getStartupSettleRemainingMs = () => 0;
-    c.registerEvent = (ref: unknown) => {
-        (c as unknown as { registeredEvent: unknown }).registeredEvent = ref;
-    };
+let registeredEvent: unknown = null;
+
+function createController(
+    appOverrides: Record<string, unknown> = {},
+    deps: Partial<FrontmatterDeps> = {},
+): FrontmatterController {
+    const c = makeFrontmatterController({
+        registerEvent: (ref) => {
+            registeredEvent = ref;
+        },
+        ...deps,
+    });
     c.app = Object.assign(
         {
             workspace: {},
@@ -58,7 +64,7 @@ describe('frontmatter', () => {
         eventCallback!(file);
 
         expect(eventName).toBe('file-open');
-        expect((c as unknown as { registeredEvent: { name: string } }).registeredEvent.name).toBe('file-open');
+        expect((registeredEvent as { name: string }).name).toBe('file-open');
         expect(handledFile).toBe(file);
     });
 
@@ -153,11 +159,12 @@ describe('frontmatter', () => {
                     return Promise.resolve();
                 },
             },
+        }, {
+            saveCurrentLayoutAsSessionName: (name: string) => {
+                savedSessionName = name;
+                return Promise.resolve({ saved: true, created: true, overwritten: false, sessionId: 'x', name });
+            },
         });
-        c.saveCurrentLayoutAsSessionName = (name: string) => {
-            savedSessionName = name;
-            return Promise.resolve({ saved: true, created: true, overwritten: false, sessionId: 'x', name });
-        };
 
         const result = (await c.saveCurrentNoteNameAsSession({ silent: true })) as { saved: boolean };
         expect(result.saved).toBe(true);
@@ -170,11 +177,12 @@ describe('frontmatter', () => {
         let called = false;
         const c = createController({
             workspace: { getActiveFile: () => ({ path: 'Sketch.canvas', basename: 'Sketch', extension: 'canvas' }) },
+        }, {
+            saveCurrentLayoutAsSessionName: () => {
+                called = true;
+                return Promise.resolve({ saved: true, created: false, overwritten: false, sessionId: null, name: '' });
+            },
         });
-        c.saveCurrentLayoutAsSessionName = () => {
-            called = true;
-            return Promise.resolve({ saved: true, created: false, overwritten: false, sessionId: null, name: '' });
-        };
 
         const result = await c.saveCurrentNoteNameAsSession({ silent: true });
         expect(result).toBe(false);

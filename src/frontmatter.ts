@@ -14,40 +14,41 @@ interface FileLike {
     extension?: string;
 }
 
+interface LeafLike {
+    id?: string;
+    view?: { file?: FileLike };
+    getViewState?(): { state?: { file?: unknown } };
+}
+
 interface FrontmatterApp {
     workspace: {
         on(name: string, cb: (file: FileLike | null) => void): unknown;
         getActiveFile?(): FileLike | null;
         activeLeaf?: { id?: string } | null;
-        iterateAllLeaves?(cb: (leaf: { id?: string; view?: { file?: FileLike } }) => void): void;
+        iterateAllLeaves?(cb: (leaf: LeafLike) => void): void;
     };
     metadataCache: { getFileCache(file: FileLike): { frontmatter?: Record<string, unknown> } | null };
     fileManager?: { processFrontMatter?(file: FileLike, mutate: (fm: Record<string, unknown>) => void): Promise<void> };
 }
 
+/** What the controller needs from the plugin and SessionService; all required. */
+export interface FrontmatterDeps {
+    registerEvent(ref: unknown): void;
+    /** Read live (a getter in the shell), never copied. */
+    readonly isSwitchingSession: boolean;
+    getStartupSettleRemainingMs(): number;
+    saveCurrentLayoutAsSessionName(name: string, options?: { silent?: boolean }): Promise<SaveResult>;
+    isGroupFeatureEnabled(): boolean;
+    setActiveGroup(groupId: string | null): Promise<boolean>;
+    switchSession(sessionId: string): Promise<boolean>;
+}
+
 export class FrontmatterController {
     app!: FrontmatterApp;
     data!: SessionData;
-    isSwitchingSession = false;
     frontmatterLoadedFilePathsByLeaf: Record<string, string> | null = null;
 
-    // --- Collaborators (wired by the shell; stubbed by tests) ---
-    registerEvent(_ref: unknown): void {}
-    getStartupSettleRemainingMs(): number {
-        return 0;
-    }
-    saveCurrentLayoutAsSessionName(_name: string, _options?: { silent?: boolean }): Promise<SaveResult> {
-        return Promise.resolve({ saved: false, created: false, overwritten: false, sessionId: null, name: '' });
-    }
-    isGroupFeatureEnabled(): boolean {
-        return true;
-    }
-    setActiveGroup(_groupId: string | null): Promise<boolean> {
-        return Promise.resolve(false);
-    }
-    switchSession(_sessionId: string): Promise<boolean> {
-        return Promise.resolve(false);
-    }
+    constructor(private deps: FrontmatterDeps) {}
 
     getFileFrontmatter(file: FileLike | null): Record<string, unknown> | null {
         if (!file) return null;
@@ -89,9 +90,14 @@ export class FrontmatterController {
             if (!opts.silent) new Notice(L.noActiveMarkdownFile);
             return Promise.resolve(false);
         }
-        return this.setWorkspaceSessionFrontmatter(file, sessionName)
-            .then(() => this.saveCurrentLayoutAsSessionName(sessionName, { silent: true }))
+        // Save first, so a refused save never leaves the note edited.
+        return this.deps
+            .saveCurrentLayoutAsSessionName(sessionName, { silent: true })
             .then((result) => {
+                if (!result.saved) throw new Error('session not saved');
+                return this.setWorkspaceSessionFrontmatter(file, sessionName).then(() => result);
+            })
+            .then((result): SaveResult | false => {
                 if (!opts.silent) new Notice(L.savedCurrentNoteNameAsSession(sessionName));
                 return result;
             })
@@ -143,12 +149,12 @@ export class FrontmatterController {
             new Notice(L.frontmatterAlreadyActive(parsed.sessionName));
             return;
         }
-        if (parsed.groupId && this.isGroupFeatureEnabled() && !alreadyOnGroup) {
-            void this.setActiveGroup(parsed.groupId).then(() => {
-                if (session.id !== this.data.activeSessionId) void this.switchSession(session.id);
+        if (parsed.groupId && this.deps.isGroupFeatureEnabled() && !alreadyOnGroup) {
+            void this.deps.setActiveGroup(parsed.groupId).then(() => {
+                if (session.id !== this.data.activeSessionId) void this.deps.switchSession(session.id);
             });
         } else if (!alreadyOnSession) {
-            void this.switchSession(session.id);
+            void this.deps.switchSession(session.id);
         }
     }
 
@@ -163,13 +169,18 @@ export class FrontmatterController {
         return activeLeaf && activeLeaf.id ? activeLeaf.id : 'active';
     }
 
+    /**
+     * Remember the files now open, so focusing a tab that a startup or a workspace
+     * switch restored does not count as opening its note.
+     */
     markCurrentFrontmatterFilesLoaded(): void {
         const loadedByLeaf: Record<string, string> = {};
         if (typeof this.app.workspace.iterateAllLeaves === 'function') {
             this.app.workspace.iterateAllLeaves((leaf) => {
-                const file = leaf && leaf.view && leaf.view.file;
-                if (!leaf || !leaf.id || !file || !file.path) return;
-                loadedByLeaf[leaf.id] = file.path;
+                if (!leaf || !leaf.id) return;
+                // A deferred (not yet shown) tab has no view.file, only its state.
+                const path = leaf.view?.file?.path || leaf.getViewState?.()?.state?.file;
+                if (typeof path === 'string' && path) loadedByLeaf[leaf.id] = path;
             });
         }
         this.frontmatterLoadedFilePathsByLeaf = loadedByLeaf;
@@ -192,10 +203,10 @@ export class FrontmatterController {
 
     registerFrontmatterListeners(): void {
         this.markCurrentFrontmatterFilesLoaded();
-        this.registerEvent(
+        this.deps.registerEvent(
             this.app.workspace.on('file-open', (file: FileLike | null) => {
-                if (this.isSwitchingSession) return;
-                if (this.getStartupSettleRemainingMs() > 0) return;
+                if (this.deps.isSwitchingSession) return;
+                if (this.deps.getStartupSettleRemainingMs() > 0) return;
                 if (!file) {
                     this.clearFrontmatterFileForActiveLeaf();
                     return;

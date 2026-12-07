@@ -1,7 +1,5 @@
 import { describe, test, expect, beforeAll } from 'vitest';
 import * as i18n from '../src/i18n';
-import { SessionService } from '../src/core/session-service';
-import { PersistenceService } from '../src/core/persistence-service';
 import { buildSyncedSessionPayload } from '../src/core/sync';
 import {
     buildLockedRibbon,
@@ -15,6 +13,7 @@ import { RibbonLockController } from '../src/ribbon-lock-controller';
 import type { RibbonAdapter } from '../src/adapter/ribbon-adapter';
 import type { AppLike } from '../src/core/host';
 import type { Layout, SessionData } from '../src/core/types';
+import { makeSessionService, makePersistenceService } from './helpers/services';
 
 beforeAll(() => {
     i18n.resolveLocale('en');
@@ -67,7 +66,7 @@ describe('ribbon lock: pure helpers', () => {
 });
 
 function createService(lock: unknown = null) {
-    const svc = new SessionService();
+    const svc = makeSessionService();
     svc.data = {
         activeSessionId: 'a',
         sessions: {
@@ -205,7 +204,7 @@ describe('ribbon lock: sync', () => {
     });
 
     test('a lock made on another device is adopted; an older one does not undo a local unlock', () => {
-        const svc = new PersistenceService();
+        const svc = makePersistenceService();
         svc.manifest = { id: 'workspace-mgr', dir: '.obsidian/plugins/workspace-mgr' };
         svc.app = { vault: { adapter: {} } } as unknown as AppLike;
         svc.data = {

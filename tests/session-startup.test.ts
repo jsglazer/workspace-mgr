@@ -1,10 +1,10 @@
 import { describe, test, expect } from 'vitest';
-import { SessionService } from '../src/core/session-service';
 import type { Layout, SessionData } from '../src/core/types';
+import { makeSessionService } from './helpers/services';
 
 // Ported from reference tests/session-startup.test.js.
 function createService(initialData: Partial<SessionData> = {}) {
-    const svc = new SessionService();
+    const svc = makeSessionService();
     svc.data = Object.assign(
         {
             activeSessionId: 'a',

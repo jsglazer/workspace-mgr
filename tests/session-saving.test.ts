@@ -1,8 +1,8 @@
 import { describe, test, expect, beforeAll } from 'vitest';
 import * as i18n from '../src/i18n';
-import { SessionService } from '../src/core/session-service';
 import type { AppLike } from '../src/core/host';
 import type { Layout, Session, SessionData } from '../src/core/types';
+import { makeSessionService } from './helpers/services';
 
 // Ported from reference tests/session-saving.test.js.
 beforeAll(() => {
@@ -10,7 +10,7 @@ beforeAll(() => {
 });
 
 function createService(initialData: Partial<SessionData> = {}) {
-    const svc = new SessionService();
+    const svc = makeSessionService();
     svc.data = Object.assign(
         {
             activeSessionId: 'a',

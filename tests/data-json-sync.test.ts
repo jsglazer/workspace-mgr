@@ -1,8 +1,9 @@
 import { describe, test, expect } from 'vitest';
-import { PersistenceService } from '../src/core/persistence-service';
+import type { PersistenceService } from '../src/core/persistence-service';
 import { buildSyncedSessionPayload, collectSessionHistory, stripSessionHistory } from '../src/core/sync';
 import type { AppLike, FsAdapterLike } from '../src/core/host';
 import type { Session, SessionData } from '../src/core/types';
+import { makePersistenceService } from './helpers/services';
 
 const DIR = '.obsidian/plugins/workspace-mgr';
 
@@ -11,7 +12,7 @@ function session(id: string, name: string, modified: number, extra: Partial<Sess
 }
 
 function makeService(files: Record<string, string> = {}) {
-    const svc = new PersistenceService();
+    const svc = makePersistenceService();
     svc.manifest = { id: 'workspace-mgr', dir: DIR };
     svc.data = {
         activeSessionId: null,

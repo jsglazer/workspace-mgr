@@ -997,6 +997,7 @@ body.wsmgr-session-list-dragging * {
 
 .wsmgr-manager-groups-toolbar {
     display: flex;
+    gap: 6px;
     justify-content: flex-end;
     margin-bottom: 8px;
 }

@@ -1,5 +1,5 @@
 import { describe, test, expect, vi } from 'vitest';
-import { SessionService } from '../src/core/session-service';
+import type { SessionService } from '../src/core/session-service';
 import type { Group, Session, SessionData } from '../src/core/types';
 
 // A Menu stub that records what was added, so the menu's arrangement can be asserted.
@@ -42,9 +42,10 @@ vi.mock('../src/session-context-actions', () => ({
 
 import { buildWorkspaceMenu, addGroupedSessionItems } from '../src/workspace-menu';
 import { Menu } from 'obsidian';
+import { makeSessionService } from './helpers/services';
 
 function createService(initialData: Partial<SessionData> = {}) {
-    const svc = new SessionService();
+    const svc = makeSessionService();
     svc.data = Object.assign(
         {
             activeGroupId: null,

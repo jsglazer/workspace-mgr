@@ -3,7 +3,7 @@
 // Language data table for "ar", verbatim from the reference plugin.
 // Do not hand-edit; regenerate to update. (Type-checking is disabled because
 // these are translated string tables, not logic.)
-import { ruPlural, arPlural, isMacPlatform, platformLabel, modifiedClickLabel } from '../helpers';
+import { arPlural, platformLabel, modifiedClickLabel } from '../helpers';
 
 const extended = {
 

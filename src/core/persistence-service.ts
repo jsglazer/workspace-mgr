@@ -15,7 +15,7 @@
 // as the local mirror: it holds the full sessions *including* version history,
 // which is deliberately excluded from the synced payload (see sync.ts).
 import * as i18n from '../i18n';
-import { generateId } from './utils';
+import { generateId, hashString, isSafeSessionId } from './utils';
 import { DEFAULT_DATA } from './default-data';
 import {
     buildSyncedSessionPayload,
@@ -41,7 +41,6 @@ import type { Session, SessionData } from './types';
 
 /** The `groupOrder` id that stands for the Ungrouped block. */
 const UNGROUPED_ORDER_ID = '__all__';
-const EXTERNAL_SESSION_RELOAD_DEBOUNCE_MS = 500;
 const SESSION_FILE_MTIME_EPSILON_MS = 25;
 const BACKUP_ROTATION_INTERVAL = 3600000; // 1 hour
 
@@ -129,6 +128,22 @@ function hasNonEmptySessions(data: unknown): boolean {
     return !!(d && d.sessions && typeof d.sessions === 'object' && Object.keys(d.sessions).length > 0);
 }
 
+/** What PersistenceService needs from SessionService and the shell; all required. */
+export interface PersistenceDeps {
+    syncSessionOrder(): void;
+    normalizeGroupFeatureState(): void;
+    updateStatusBar(): void;
+    syncSessionCommands(): void;
+    clearVersionHistoryEntries(): boolean;
+    resetSessionsToDefault(): Promise<unknown>;
+    notify(message: string): void;
+    /** Write data.json (Obsidian's saveData in the shell). */
+    saveSettings(): Promise<unknown>;
+}
+
+// The injected collaborators become members of the service.
+export interface PersistenceService extends PersistenceDeps {}
+
 export class PersistenceService {
     data!: SessionData;
     app!: AppLike;
@@ -146,28 +161,22 @@ export class PersistenceService {
     _dataJsonSessionJson = '';
     _lastRotationBackupAt = 0;
     private _persistQueue: Promise<unknown> | null = null;
-    private _persistDebounceTimer: ReturnType<typeof setTimeout> | null = null;
-    private _externalReloadTimer: ReturnType<typeof setTimeout> | null = null;
-
-    // --- Collaborators (wired by the shell to SessionService; stubbed by tests) ---
-    syncSessionOrder(): void {}
-    normalizeGroupFeatureState(): void {}
-    updateStatusBar(): void {}
-    syncSessionCommands(): void {}
+    /** Session id -> hash of the mirror file last written, to skip unchanged ones. */
+    private _mirrorHashes = new Map<string, number>();
+    /** Kinds of write failure already shown; cleared when that write works again. */
+    private _notifiedFailures = new Set<string>();
     _refreshOverlaySessions?: () => void;
-    normalizeGroupTabOrder(order: string[]): string[] {
-        return order;
+
+    constructor(deps: PersistenceDeps) {
+        Object.assign(this, deps);
     }
-    clearVersionHistoryEntries(): boolean {
-        return false;
-    }
-    resetSessionsToDefault(): Promise<unknown> {
-        return Promise.resolve();
-    }
-    notify(_message: string): void {}
-    /** Persist the settings subset (wired by the shell to Obsidian's saveData). */
-    saveSettings(): Promise<unknown> {
-        return Promise.resolve();
+
+    /** Log a local-file failure, and tell the user the first time it happens. */
+    private reportWriteFailure(kind: 'mirror' | 'backup', error: unknown): void {
+        console.error('[workspace-mgr] ' + kind + ' write failed', error);
+        if (this._notifiedFailures.has(kind)) return;
+        this._notifiedFailures.add(kind);
+        this.notify(kind === 'mirror' ? i18n.L.mirrorWriteFailed : i18n.L.backupWriteFailed);
     }
 
     // ========================================================================
@@ -214,16 +223,19 @@ export class PersistenceService {
     normalizeSessionData(raw: Partial<SessionData> | undefined): NormalizedSessionData {
         const rawSessions = raw && raw.sessions && typeof raw.sessions === 'object' ? raw.sessions : {};
         const deletedSessions = normalizeSessionTombstones(raw && raw.deletedSessions);
-        // Drop tombstoned sessions. Only copy the map when something is dropped,
+        // Drop tombstoned sessions, and ids that are not safe as file names (the
+        // mirror writes {id}.json). Only copy the map when something is dropped,
         // so the common case keeps the caller's object identity.
-        const tombstonedIds = Object.keys(rawSessions).filter((id) =>
-            isSessionTombstoned(rawSessions[id], id, deletedSessions),
+        const unsafeIds = Object.keys(rawSessions).filter((id) => !isSafeSessionId(id));
+        if (unsafeIds.length > 0) console.warn('[workspace-mgr] ignored sessions with unsafe ids', unsafeIds);
+        const droppedIds = Object.keys(rawSessions).filter(
+            (id) => unsafeIds.indexOf(id) !== -1 || isSessionTombstoned(rawSessions[id], id, deletedSessions),
         );
         let sessions = rawSessions;
-        if (tombstonedIds.length > 0) {
+        if (droppedIds.length > 0) {
             sessions = {};
             for (const id of Object.keys(rawSessions)) {
-                if (tombstonedIds.indexOf(id) === -1) sessions[id] = rawSessions[id];
+                if (droppedIds.indexOf(id) === -1) sessions[id] = rawSessions[id];
             }
         }
         const rawOrder = Array.isArray(raw && raw.sessionOrder) ? (raw!.sessionOrder as string[]) : Object.keys(sessions);
@@ -528,21 +540,6 @@ export class PersistenceService {
             .catch(() => false);
     }
 
-    scheduleExternalSessionStorageReload(): void {
-        if (this._externalReloadTimer) clearTimeout(this._externalReloadTimer);
-        this._externalReloadTimer = setTimeout(() => {
-            this._externalReloadTimer = null;
-            void this.reloadExternalSessionStorageIfChanged({ mergeLocal: false });
-        }, EXTERNAL_SESSION_RELOAD_DEBOUNCE_MS);
-    }
-
-    clearSessionStorageSyncTimers(): void {
-        if (this._externalReloadTimer) {
-            clearTimeout(this._externalReloadTimer);
-            this._externalReloadTimer = null;
-        }
-    }
-
     // ========================================================================
     // Adapter helpers
     // ========================================================================
@@ -602,7 +599,7 @@ export class PersistenceService {
         const adapter = this.adapter();
         return adapter.exists(path).then((exists) => {
             if (!exists) return;
-            return adapter.remove(path).catch(() => undefined);
+            return adapter.remove(path).catch((error) => console.warn('[workspace-mgr] could not remove ' + path, error));
         });
     }
 
@@ -632,7 +629,7 @@ export class PersistenceService {
             .then((sessions) => {
                 const tombstones = normalizeSessionTombstones(intoData.deletedSessions);
                 const discovered = sessions.filter(
-                    (s): s is Session => !!s && typeof s.id === 'string' && !isSessionTombstoned(s, s.id, tombstones),
+                    (s): s is Session => !!s && isSafeSessionId(s.id) && !isSessionTombstoned(s, s.id, tombstones),
                 );
                 if (discovered.length === 0) return intoData;
                 const { merged } = mergeDiscoveredSessions(intoData, discovered, { generateId });
@@ -642,6 +639,8 @@ export class PersistenceService {
     }
 
     loadSessionDataFromStorage(): Promise<SessionData | null> {
+        // The files may have been changed by something else; rewrite them all next time.
+        this._mirrorHashes.clear();
         const indexPath = this.getSessionsPath();
         const backupPath = this.getSessionsBackupPath();
         return Promise.all([
@@ -688,49 +687,63 @@ export class PersistenceService {
             this._lastPersistStamp = now;
             (sessionData as unknown as Record<string, unknown>)._wppSavedAt = now;
 
-            return this.ensureDir(this.getSessionsDirPath())
-                .then(() => this.writeJsonWithBackup(this.getIndexPath(), this.getSessionsBackupPath(), sessionData))
-                .then(() => this.writeIndividualSessionFiles(sessionData))
-                .then(() => this.recordSessionDataStored(sessionData))
+            return this.writeLocalMirror(sessionData)
                 .then(() => this.rotateBackupIfNeeded(sessionData))
                 .then(() => this.saveSettings());
         });
     }
 
     /**
-     * Write each session to its own {id}.json file — the local mirror, which
-     * keeps the full session including version history. Files for ids that no
-     * longer exist are removed, so a session deleted on another device does not
-     * linger on disk and get rediscovered as an orphan.
+     * Write the local mirror: the index, plus one {id}.json per session, which
+     * keeps the full session including version history. A failure is reported
+     * but not thrown, so it never stops data.json (the source of truth) from
+     * being saved.
      */
-    private writeIndividualSessionFiles(sessionData: SessionData): Promise<void> {
-        const sessions = sessionData.sessions || {};
-        const ids = Object.keys(sessions);
-        return ids
-            .reduce(
-                (chain, id) => chain.then(() => this.writeJson(this.getSessionFilePath(id), sessions[id])),
-                Promise.resolve(),
-            )
-            .then(() => this.pruneStaleSessionFiles(sessions))
-            .catch(() => undefined);
+    private async writeLocalMirror(sessionData: SessionData): Promise<void> {
+        try {
+            await this.ensureDir(this.getSessionsDirPath());
+            await this.writeJsonWithBackup(this.getIndexPath(), this.getSessionsBackupPath(), sessionData);
+            // Recorded as soon as the index is down, or a failing session file would
+            // make our own index look like somebody else's newer one.
+            await this.recordSessionDataStored(sessionData);
+            await this.writeIndividualSessionFiles(sessionData.sessions || {});
+            this._notifiedFailures.delete('mirror');
+        } catch (error) {
+            this.reportWriteFailure('mirror', error);
+        }
     }
 
-    /** Delete mirror files whose session id is no longer present. */
-    private pruneStaleSessionFiles(sessions: Record<string, Session>): Promise<void> {
+    /**
+     * Write the session files that changed (or are missing on disk), then remove
+     * those whose id no longer exists, so a session deleted on another device
+     * does not linger and get rediscovered as an orphan. One bad file does not
+     * stop the others; the first error is thrown at the end.
+     */
+    private async writeIndividualSessionFiles(sessions: Record<string, Session>): Promise<void> {
         const adapter = this.adapter();
-        if (!adapter.list) return Promise.resolve();
-        const keep: Record<string, boolean> = {};
-        for (const id of Object.keys(sessions)) keep[this.getSessionFilePath(id)] = true;
-        keep[this.getIndexPath()] = true;
-        keep[this.getSessionsBackupPath()] = true;
-        return adapter
-            .list(this.getSessionsDirPath())
-            .then((listed) => {
-                const files = (listed && listed.files) || [];
-                const stale = files.filter((path) => /\.json$/i.test(path) && !keep[path]);
-                return stale.reduce((chain, path) => chain.then(() => this.removeIfExists(path)), Promise.resolve());
-            })
-            .catch(() => undefined);
+        const onDisk = adapter.list ? (await adapter.list(this.getSessionsDirPath())).files || [] : null;
+        const present = onDisk && new Set(onDisk);
+        const errors: unknown[] = [];
+        const keep = new Set([this.getIndexPath(), this.getSessionsBackupPath()]);
+        for (const id of Object.keys(sessions)) {
+            const path = this.getSessionFilePath(id);
+            keep.add(path);
+            const json = JSON.stringify(sessions[id]);
+            const hash = hashString(json);
+            if (this._mirrorHashes.get(id) === hash && (!present || present.has(path))) continue;
+            try {
+                await adapter.write!(path, json);
+                this._mirrorHashes.set(id, hash);
+            } catch (error) {
+                this._mirrorHashes.delete(id);
+                errors.push(error);
+            }
+        }
+        for (const path of onDisk || []) {
+            if (/\.json$/i.test(path) && !keep.has(path)) await this.removeIfExists(path);
+        }
+        for (const id of Array.from(this._mirrorHashes.keys())) if (!sessions[id]) this._mirrorHashes.delete(id);
+        if (errors.length > 0) throw errors[0];
     }
 
     /** Serialize all writes through a promise queue so they never interleave. */
@@ -741,29 +754,12 @@ export class PersistenceService {
         return next;
     }
 
-    flushPendingPersistence(): Promise<unknown> {
-        if (!this._persistQueue) return Promise.resolve();
-        return this._persistQueue.catch(() => undefined);
-    }
-
-    /**
-     * Debounced persist: rapid calls within `debounceMs` collapse into a single
-     * queued write. Used to avoid disk I/O thrash on frequent layout auto-saves.
-     */
-    requestPersist(debounceMs = 400): Promise<unknown> {
-        if (this._persistDebounceTimer) clearTimeout(this._persistDebounceTimer);
-        return new Promise((resolve) => {
-            this._persistDebounceTimer = setTimeout(() => {
-                this._persistDebounceTimer = null;
-                resolve(this.persistData());
-            }, debounceMs);
-        });
-    }
-
-    cancelPendingPersistRequest(): void {
-        if (this._persistDebounceTimer) {
-            clearTimeout(this._persistDebounceTimer);
-            this._persistDebounceTimer = null;
+    /** Resolves once every queued write, including ones queued meanwhile, is done. */
+    async flushPendingPersistence(): Promise<void> {
+        let seen: Promise<unknown> | null = null;
+        while (this._persistQueue && this._persistQueue !== seen) {
+            seen = this._persistQueue;
+            await seen.catch(() => undefined);
         }
     }
 
@@ -782,31 +778,35 @@ export class PersistenceService {
         return '';
     }
 
-    prepareRotationBackupData(sessionData: Record<string, unknown>): Record<string, unknown> {
-        const backupData = Object.assign({}, sessionData);
+    prepareRotationBackupData(sessionData: object): Record<string, unknown> {
+        const backupData: Record<string, unknown> = { ...sessionData };
         const platform = this.getBackupPlatformLabel();
         if (platform) backupData._wppBackupPlatform = platform;
         return backupData;
     }
 
-    copyFileIfExists(srcPath: string, dstPath: string): Promise<void> {
-        const adapter = this.adapter();
-        return adapter.exists(srcPath).then((exists) => {
-            if (!exists) return;
-            return adapter.read!(srcPath).then((raw) => adapter.write!(dstPath, raw));
-        });
-    }
-
-    rotateBackupIfNeeded(sessionData: Record<string, unknown>): Promise<void> {
+    /**
+     * Once an hour, add a backup generation. The new one is written before the
+     * older ones shift, so retrying after a failure cannot push them out.
+     */
+    async rotateBackupIfNeeded(sessionData: object): Promise<void> {
         const now = Date.now();
-        const last = this._lastRotationBackupAt || 0;
-        if (now - last < BACKUP_ROTATION_INTERVAL) return Promise.resolve();
-        this._lastRotationBackupAt = now;
-        return this.ensureDir(this.getBackupsDirPath())
-            .then(() => this.copyFileIfExists(this.getRotationBackupPath(2), this.getRotationBackupPath(3)))
-            .then(() => this.copyFileIfExists(this.getRotationBackupPath(1), this.getRotationBackupPath(2)))
-            .then(() => this.writeJson(this.getRotationBackupPath(1), this.prepareRotationBackupData(sessionData)))
-            .catch(() => undefined);
+        if (now - (this._lastRotationBackupAt || 0) < BACKUP_ROTATION_INTERVAL) return;
+        const adapter = this.adapter();
+        const readIfExists = async (path: string): Promise<string | null> =>
+            (await adapter.exists(path)) ? adapter.read!(path) : null;
+        try {
+            await this.ensureDir(this.getBackupsDirPath());
+            const first = await readIfExists(this.getRotationBackupPath(1));
+            const second = await readIfExists(this.getRotationBackupPath(2));
+            await this.writeJson(this.getRotationBackupPath(1), this.prepareRotationBackupData(sessionData));
+            if (second !== null) await adapter.write!(this.getRotationBackupPath(3), second);
+            if (first !== null) await adapter.write!(this.getRotationBackupPath(2), first);
+            this._lastRotationBackupAt = now;
+            this._notifiedFailures.delete('backup');
+        } catch (error) {
+            this.reportWriteFailure('backup', error);
+        }
     }
 
     getRotationBackupInfo(): Promise<

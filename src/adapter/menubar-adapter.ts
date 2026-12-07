@@ -159,7 +159,6 @@ function resolveMenuConstructors(): ResolvedElectron | null {
     const candidates = ['@electron/remote', 'electron'];
     for (const moduleName of candidates) {
         try {
-            // eslint-disable-next-line @typescript-eslint/no-var-requires
             const mod = require(moduleName) as Record<string, unknown>;
             const remote = (mod.remote as Record<string, unknown> | undefined) || mod;
             const Menu = remote.Menu as ElectronMenuConstructor | undefined;

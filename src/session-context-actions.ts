@@ -35,6 +35,7 @@ interface ContextActionPlugin {
     deleteSession(sessionId: string): Promise<boolean>;
     restoreFromHistoryEntry(sessionId: string, entryIndex: number): Promise<boolean>;
     countPanesInLayout(layout: unknown): number;
+    exportWorkspace(sessionId: string): Promise<void>;
     canPinWindowSize?(): boolean;
     pinWindowSize?(sessionId: string): Promise<boolean>;
     clearWindowSize?(sessionId: string): Promise<boolean>;
@@ -238,6 +239,7 @@ export function createSessionContextMenuOptions(options: SessionContextActionOpt
         onRemoveFromGroup: opts.onRemoveFromGroup || defaultRemoveFromGroup,
         onMoveToGroup: opts.onMoveToGroup || defaultMoveToGroup,
         onVersionHistory: opts.onVersionHistory || defaultVersionHistory,
+        onExport: () => plugin.exportWorkspace(session.id),
         onPinWindowSize: canPin ? defaultPinWindowSize : undefined,
         onClearWindowSize: canClear ? defaultClearWindowSize : undefined,
     };

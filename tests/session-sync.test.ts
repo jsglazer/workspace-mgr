@@ -1,13 +1,13 @@
 import { describe, test, expect } from 'vitest';
-import { PersistenceService } from '../src/core/persistence-service';
 import type { AppLike } from '../src/core/host';
 import type { SessionData } from '../src/core/types';
+import { makePersistenceService } from './helpers/services';
 
 // Ported from reference tests/session-sync.test.js. Targets PersistenceService's
 // merge/sync methods; the reload test is adapted to the multi-file storage seam
 // (index.json) while preserving the exact merge assertions.
 function createService(initialData: Partial<SessionData> = {}) {
-    const svc = new PersistenceService();
+    const svc = makePersistenceService();
     svc.manifest = { id: 'workspace-mgr', dir: '.obsidian/plugins/workspace-mgr' };
     svc.platform = { isDesktop: true, isDesktopApp: true, isMacOS: true };
     svc.data = Object.assign(
