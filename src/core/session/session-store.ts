@@ -1,10 +1,8 @@
-// The session collection: order, names, create, duplicate, delete, reset,
-// and single-workspace export/import.
+// The session collection: order, names, create, duplicate, delete, reset.
 import * as i18n from '../../i18n';
 import { generateId } from '../utils';
 import * as layoutUtils from '../layout-utils';
 import { recordSessionTombstone } from '../sync';
-import { exportFileName, parseWorkspace, serializeWorkspace } from '../workspace-file';
 import type { Layout, Session } from '../types';
 import { SessionSettings } from './session-settings';
 
@@ -392,32 +390,5 @@ export abstract class SessionStore extends SessionSettings {
         this.pushLayoutToHistory(current);
         current.layout = this.getCurrentWorkspaceLayout();
         current.modified = Date.now();
-    }
-
-    /** The portable file content for one workspace, or null if it has no saved layout. */
-    exportSession(sessionId: string): { fileName: string; content: string } | null {
-        const session = this.data.sessions[sessionId];
-        if (!session || !session.layout) return null;
-        return { fileName: exportFileName(session.name), content: serializeWorkspace(session) };
-    }
-
-    /**
-     * Add the workspace in an export file as a new session (never replacing one)
-     * without switching to it. Returns its name, or null if the file is not valid.
-     */
-    async importSession(content: string): Promise<string | null> {
-        const imported = parseWorkspace(content);
-        if (!imported) return null;
-        let name = imported.name;
-        for (let n = 2; this.isSessionNameTaken(name); n++) name = `${imported.name} (${n})`;
-        const id = generateId();
-        const session = this.createSessionRecord(id, name, this.applyRibbonSyncToNewLayout(imported.layout));
-        if (imported.windowBounds) session.windowBounds = imported.windowBounds;
-        this.data.sessions[id] = session;
-        this.data.sessionOrder.push(id);
-        this.attachSessionToActiveGroup(id);
-        this.syncSessionCommands();
-        await this.persistData();
-        return name;
     }
 }

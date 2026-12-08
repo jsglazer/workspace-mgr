@@ -9,6 +9,7 @@ import CustomizeClicksModal from './modals/customize-clicks-modal';
 import * as sessionContextMenu from './session-context-menu';
 import * as sessionListActions from './session-list-actions';
 import type { ConfirmModalOptions } from './modals/confirm-modal';
+import type { ImportExportOptions } from './modals/import-export-modal';
 import type { Session } from './core/types';
 
 interface ContextActionPlugin {
@@ -35,7 +36,7 @@ interface ContextActionPlugin {
     deleteSession(sessionId: string): Promise<boolean>;
     restoreFromHistoryEntry(sessionId: string, entryIndex: number): Promise<boolean>;
     countPanesInLayout(layout: unknown): number;
-    exportWorkspace(sessionId: string): Promise<void>;
+    openImportExport(options?: ImportExportOptions): void;
     canPinWindowSize?(): boolean;
     pinWindowSize?(sessionId: string): Promise<boolean>;
     clearWindowSize?(sessionId: string): Promise<boolean>;
@@ -239,7 +240,8 @@ export function createSessionContextMenuOptions(options: SessionContextActionOpt
         onRemoveFromGroup: opts.onRemoveFromGroup || defaultRemoveFromGroup,
         onMoveToGroup: opts.onMoveToGroup || defaultMoveToGroup,
         onVersionHistory: opts.onVersionHistory || defaultVersionHistory,
-        onExport: () => plugin.exportWorkspace(session.id),
+        onImportExport: () =>
+            plugin.openImportExport({ sessionId: session.id, onImported: () => refreshGroupsAndSessions(opts) }),
         onPinWindowSize: canPin ? defaultPinWindowSize : undefined,
         onClearWindowSize: canClear ? defaultClearWindowSize : undefined,
     };

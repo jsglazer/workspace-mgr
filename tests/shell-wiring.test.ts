@@ -261,4 +261,22 @@ describe('plugin shell', () => {
         ]);
         plugin.onunload();
     });
+
+    test('workspace settings export to the vault root, named after the vault, and never overwrite', async () => {
+        const { plugin, files, ready } = await loadPlugin();
+        await ready();
+        await plugin.exportSettings();
+        await plugin.exportSettings();
+        const paths = ['Vault.workspace-settings.json', 'Vault (2).workspace-settings.json'];
+        expect(Object.keys(files).filter((p) => p.endsWith('.workspace-settings.json'))).toEqual(paths);
+        expect(h.notices).toEqual(paths.map((p) => i18n.L.settingsExported(p)));
+        plugin.onunload();
+    });
+
+    test('one Import-Export command replaces the separate export and import ones', async () => {
+        const { plugin } = await loadPlugin();
+        expect(plugin.commands).toHaveProperty('import-export');
+        expect(Object.keys(plugin.commands).filter((id) => /^(export|import)-workspace$/.test(id))).toEqual([]);
+        plugin.onunload();
+    });
 });

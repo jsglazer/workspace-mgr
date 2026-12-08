@@ -6,7 +6,7 @@
 import * as i18n from '../i18n';
 import { generateId } from './utils';
 import { normalizeWindowBounds } from './window-bounds';
-import { SessionStore } from './session/session-store';
+import { SessionTransfer } from './session/session-transfer';
 import type { Layout, Session, SessionData } from './types';
 
 export { NO_SWITCH_OVERLAY, type SessionServiceDeps } from './session/session-deps';
@@ -56,7 +56,7 @@ function findSessionByName(data: SessionData, name: string): Session | null {
     return null;
 }
 
-export class SessionService extends SessionStore {
+export class SessionService extends SessionTransfer {
     /** Identifies the latest switch; an older chain that settles late is ignored. */
     private switchToken = 0;
     private disposed = false;

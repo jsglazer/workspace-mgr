@@ -10,6 +10,7 @@ import type { SessionService } from './core/session-service';
 import CustomizeClicksModal from './modals/customize-clicks-modal';
 import RenameModal from './modals/rename-modal';
 import ConfirmModal from './modals/confirm-modal';
+import type { ImportExportOptions } from './modals/import-export-modal';
 
 export interface SettingsHost {
     app: App;
@@ -26,8 +27,7 @@ export interface SettingsHost {
     canLockRibbon(): boolean;
     lockRibbon(): Promise<boolean>;
     unlockRibbon(): Promise<boolean>;
-    exportWorkspace(sessionId: string): Promise<void>;
-    importWorkspace(onImported?: () => void): void;
+    openImportExport(options?: ImportExportOptions): void;
 }
 
 export class WorkspaceMgrSettingTab extends PluginSettingTab {
@@ -291,21 +291,13 @@ export class WorkspaceMgrSettingTab extends PluginSettingTab {
                 }),
             );
 
-        // --- Export / import one workspace ---
-        const exportable = this.host.session.getOrderedSessionsUnfiltered();
-        let exportId = this.host.session.getActiveSession()?.id || exportable[0]?.id || '';
+        // --- Import-Export ---
         new Setting(containerEl)
-            .setName(L.settingsTransfer)
-            .setDesc(L.settingsTransferDesc)
-            .addDropdown((d) => {
-                for (const s of exportable) d.addOption(s.id, s.name);
-                if (exportId) d.setValue(exportId);
-                d.onChange((v) => {
-                    exportId = v;
-                });
-            })
-            .addButton((b) => b.setButtonText(L.settingsExportSessionsBtn).onClick(() => void this.host.exportWorkspace(exportId)))
-            .addButton((b) => b.setButtonText(L.importWorkspaceBtn).onClick(() => this.host.importWorkspace(() => this.display())));
+            .setName(L.importExport)
+            .setDesc(L.importExportDesc)
+            .addButton((b) =>
+                b.setButtonText(L.importExport).onClick(() => this.host.openImportExport({ onImported: () => this.display() })),
+            );
 
         // --- Ribbon ---
         new Setting(containerEl).setName('Ribbon').setHeading();

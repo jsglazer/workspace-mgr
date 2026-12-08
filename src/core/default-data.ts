@@ -71,3 +71,18 @@ export const DEFAULT_DATA: SessionData = {
         shiftRightClick: 'none',
     },
 };
+
+/** The plugin's own preferences: every persisted key that is not session data. */
+export const SETTINGS_KEYS = [
+    'language', 'previewNext', 'previewPrevious', 'confirmDeleteByHotkey', 'autoSaveOnSwitch',
+    'warnOnUnsavedSwitch', 'highlightUnsavedSessionChanges', 'restoreSidebars', 'statusBarQuickSwitcher',
+    'statusBarModScrollSwitch', 'groupFeatureEnabled', 'macMenuBarEnabled', 'overlayDefaultFocus', 'searchOverlayPosition',
+    'searchOverlaySize', 'versionHistoryEnabled', 'versionHistorySnapshotInterval', 'versionHistoryCtrlRmbRestore',
+    'versionHistoryConfirmRestore', 'statusBarScrollPreset', 'statusBarScrollModifierMode', 'statusBarScrollThreshold',
+    'statusBarScrollCooldownMs', 'statusBarScrollResetMs', 'statusBarScrollInvert', 'statusBarActions',
+    'confirmQuickActions', 'showFilterInput', 'showActiveSwitchCommand', 'numberedSwitchCommands',
+    'statusBarNameColorLight', 'statusBarNameColorDark', 'unsavedHighlightColorLight', 'unsavedHighlightColorDark',
+    'ribbonSyncToFutureSessions', 'syncedRibbonHiddenItems', 'ribbonLockUnknownItems', 'ribbonLockAnnouncedIds',
+    'windowRestoreMode',
+    'menuBarNameColorLight', 'menuBarNameColorDark',
+];

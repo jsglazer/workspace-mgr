@@ -27,7 +27,7 @@ __export(main_exports, {
   default: () => WorkspaceMgrPlugin
 });
 module.exports = __toCommonJS(main_exports);
-var import_obsidian16 = require("obsidian");
+var import_obsidian18 = require("obsidian");
 
 // src/i18n/locales/en.ts
 var note = {
@@ -547,11 +547,16 @@ var main = {
   },
   mirrorWriteFailed: "Workspace Manager could not write its local files, so version history may be lost. See the developer console for details.",
   backupWriteFailed: "Workspace Manager could not write its hourly backup. See the developer console for details.",
-  cmdExportWorkspace: "Export current workspace to file",
-  cmdImportWorkspace: "Import workspace from file",
-  contextExportWorkspace: "Export workspace to file",
-  settingsTransfer: "Export and import a workspace",
-  settingsTransferDesc: "Save one workspace (its last saved layout and pinned window size) to a file, or add a workspace from such a file. Importing never replaces an existing workspace.",
+  importExport: "Import-Export",
+  importExportDesc: "Export or import all workspace settings, or a single workspace.",
+  exportSettings: "Export Workspace Settings",
+  exportSettingsDesc: "Save everything to one file: all workspaces (as last saved), groups, order, pinned window sizes, the ribbon lock and the plugin settings. Version history is not included.",
+  exportWorkspace: "Export a Workspace",
+  exportWorkspaceDesc: "Save one workspace (its last saved layout and pinned window size) to a file.",
+  importSettings: "Import Workspace Settings",
+  importSettingsDesc: "Read a workspace settings file, then choose whether to merge it or replace what this vault has.",
+  importWorkspace: "Import a Workspace",
+  importWorkspaceDesc: "Add the workspace from a single-workspace file. Never replaces an existing workspace.",
   importWorkspaceBtn: "Import",
   workspaceExported: function(n, path) {
     return 'Exported "' + n + '" to ' + path;
@@ -566,7 +571,27 @@ var main = {
     return 'Imported workspace "' + n + '"';
   },
   workspaceImportInvalid: function(file) {
-    return file + " is not a Workspace Manager export.";
+    return file + " is not a single-workspace export.";
+  },
+  settingsExported: function(path) {
+    return "Exported workspace settings to " + path;
+  },
+  settingsExportFailed: "Could not export the workspace settings.",
+  settingsImportInvalid: function(file) {
+    return file + " is not a workspace settings export.";
+  },
+  settingsImportFound: function(file, n) {
+    return file + " contains " + n + (n === 1 ? " workspace." : " workspaces.");
+  },
+  settingsImportMergeDesc: 'Merge adds its workspaces and groups to yours. A taken name becomes "Name (2)". Your plugin settings and ribbon lock stay as they are.',
+  settingsImportReplaceDesc: "Replace makes this vault match the file, including plugin settings. Workspaces that are not in the file are deleted, here and on your synced devices, and unsaved layout changes are lost.",
+  settingsImportMerge: "Merge",
+  settingsImportReplace: "Replace",
+  settingsMerged: function(n) {
+    return "Added " + n + (n === 1 ? " workspace." : " workspaces.");
+  },
+  settingsReplaced: function(n) {
+    return "Workspace settings replaced: " + n + (n === 1 ? " workspace." : " workspaces.");
   }
 };
 var restore = {
@@ -10199,6 +10224,178 @@ function resolveTargetRect(pinned, current, mode, workAreas) {
   return fitRectToWorkAreas(wanted, workAreas);
 }
 
+// src/core/default-data.ts
+var DEFAULT_DATA = {
+  activeSessionId: null,
+  sessions: {},
+  sessionOrder: [],
+  language: "auto",
+  previewNext: true,
+  previewPrevious: true,
+  confirmDeleteByHotkey: true,
+  confirmQuickActions: false,
+  autoSaveOnSwitch: false,
+  warnOnUnsavedSwitch: true,
+  highlightUnsavedSessionChanges: true,
+  restoreSidebars: true,
+  statusBarQuickSwitcher: true,
+  groupFeatureEnabled: true,
+  macMenuBarEnabled: false,
+  menuBarNameColorLight: "",
+  menuBarNameColorDark: "",
+  ribbonSyncToFutureSessions: false,
+  syncedRibbonHiddenItems: null,
+  ribbonLockUnknownItems: "hidden",
+  ribbonLockAnnouncedIds: [],
+  windowRestoreMode: "size",
+  showFilterInput: false,
+  overlayDefaultFocus: "current-session",
+  showActiveSwitchCommand: false,
+  numberedSwitchCommands: true,
+  searchOverlayPosition: null,
+  searchOverlaySize: null,
+  groups: {},
+  groupOrder: [],
+  sessionGroups: {},
+  activeGroupId: null,
+  versionHistoryEnabled: true,
+  versionHistorySnapshotInterval: 5,
+  versionHistoryCtrlRmbRestore: true,
+  versionHistoryConfirmRestore: true,
+  statusBarModScrollSwitch: false,
+  statusBarScrollPreset: "trackpad",
+  statusBarScrollModifierMode: "none",
+  statusBarScrollThreshold: 30,
+  statusBarScrollCooldownMs: 500,
+  statusBarScrollResetMs: 250,
+  statusBarScrollInvert: false,
+  // Status-bar session-name colour (drives the --wsmgr-status-name-color CSS
+  // custom property), one value per Obsidian theme mode. Empty means "use the
+  // theme default".
+  statusBarNameColorLight: "",
+  statusBarNameColorDark: "",
+  // Unsaved-changes status-bar highlight colour (drives the
+  // --wsmgr-unsaved-color CSS custom property; the highlight background is a
+  // computed tint of this colour). Empty means "use the theme default".
+  unsavedHighlightColorLight: "",
+  unsavedHighlightColorDark: "",
+  statusBarActions: {
+    click: "sessionManager",
+    altClick: "nextSession",
+    modClick: "saveSession",
+    shiftClick: "none",
+    middleClick: "none",
+    altMiddleClick: "none",
+    modMiddleClick: "reloadWithoutSaving",
+    shiftMiddleClick: "none",
+    rightClick: "sessionMenu",
+    altRightClick: "none",
+    modRightClick: "restoreLatestHistory",
+    shiftRightClick: "none"
+  }
+};
+var SETTINGS_KEYS = [
+  "language",
+  "previewNext",
+  "previewPrevious",
+  "confirmDeleteByHotkey",
+  "autoSaveOnSwitch",
+  "warnOnUnsavedSwitch",
+  "highlightUnsavedSessionChanges",
+  "restoreSidebars",
+  "statusBarQuickSwitcher",
+  "statusBarModScrollSwitch",
+  "groupFeatureEnabled",
+  "macMenuBarEnabled",
+  "overlayDefaultFocus",
+  "searchOverlayPosition",
+  "searchOverlaySize",
+  "versionHistoryEnabled",
+  "versionHistorySnapshotInterval",
+  "versionHistoryCtrlRmbRestore",
+  "versionHistoryConfirmRestore",
+  "statusBarScrollPreset",
+  "statusBarScrollModifierMode",
+  "statusBarScrollThreshold",
+  "statusBarScrollCooldownMs",
+  "statusBarScrollResetMs",
+  "statusBarScrollInvert",
+  "statusBarActions",
+  "confirmQuickActions",
+  "showFilterInput",
+  "showActiveSwitchCommand",
+  "numberedSwitchCommands",
+  "statusBarNameColorLight",
+  "statusBarNameColorDark",
+  "unsavedHighlightColorLight",
+  "unsavedHighlightColorDark",
+  "ribbonSyncToFutureSessions",
+  "syncedRibbonHiddenItems",
+  "ribbonLockUnknownItems",
+  "ribbonLockAnnouncedIds",
+  "windowRestoreMode",
+  "menuBarNameColorLight",
+  "menuBarNameColorDark"
+];
+
+// src/core/ribbon-lock.ts
+function cloneHiddenItems(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const id2 of Object.keys(raw)) {
+    out[id2] = raw[id2] === true;
+  }
+  return out;
+}
+function normalizeRibbonLock(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const r = raw;
+  const hiddenItems = cloneHiddenItems(r.hiddenItems);
+  if (Object.keys(hiddenItems).length === 0) return null;
+  const modified = typeof r.modified === "number" && isFinite(r.modified) ? r.modified : 0;
+  return { enabled: r.enabled === true, hiddenItems, modified };
+}
+function mergeRibbonLock(local, external) {
+  const a = normalizeRibbonLock(local);
+  const b = normalizeRibbonLock(external);
+  if (!a) return b;
+  if (!b) return a;
+  return b.modified > a.modified ? b : a;
+}
+function buildLockedRibbon(pin, liveIds, unknownHidden) {
+  const hiddenItems = {};
+  for (const id2 of Object.keys(pin)) hiddenItems[id2] = pin[id2] === true;
+  const unknownIds = [];
+  for (const id2 of liveIds) {
+    if (Object.prototype.hasOwnProperty.call(hiddenItems, id2)) continue;
+    hiddenItems[id2] = unknownHidden;
+    unknownIds.push(id2);
+  }
+  return { hiddenItems, unknownIds };
+}
+function ribbonMatches(live, expected) {
+  const liveIds = Object.keys(live);
+  const expectedIds = Object.keys(expected).filter((id2) => Object.prototype.hasOwnProperty.call(live, id2));
+  if (liveIds.length !== expectedIds.length) return false;
+  for (let i = 0; i < liveIds.length; i++) {
+    if (liveIds[i] !== expectedIds[i]) return false;
+    if (live[liveIds[i]] === true !== (expected[expectedIds[i]] === true)) return false;
+  }
+  return true;
+}
+function stampRibbonIntoLayout(layout, hiddenItems) {
+  const next = { ...layout };
+  next["left-ribbon"] = { hiddenItems: { ...hiddenItems } };
+  return next;
+}
+function withoutRibbon(layout) {
+  if (!layout || typeof layout !== "object" || Array.isArray(layout)) return layout;
+  if (!Object.prototype.hasOwnProperty.call(layout, "left-ribbon")) return layout;
+  const next = { ...layout };
+  delete next["left-ribbon"];
+  return next;
+}
+
 // src/core/layout-utils.ts
 function serializeLayout(layout) {
   try {
@@ -10288,64 +10485,6 @@ function layoutsEqualStructural(a, b, options = {}) {
   } catch (e) {
     return layoutsEqual(a, b);
   }
-}
-
-// src/core/ribbon-lock.ts
-function cloneHiddenItems(raw) {
-  const out = {};
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
-  for (const id2 of Object.keys(raw)) {
-    out[id2] = raw[id2] === true;
-  }
-  return out;
-}
-function normalizeRibbonLock(raw) {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const r = raw;
-  const hiddenItems = cloneHiddenItems(r.hiddenItems);
-  if (Object.keys(hiddenItems).length === 0) return null;
-  const modified = typeof r.modified === "number" && isFinite(r.modified) ? r.modified : 0;
-  return { enabled: r.enabled === true, hiddenItems, modified };
-}
-function mergeRibbonLock(local, external) {
-  const a = normalizeRibbonLock(local);
-  const b = normalizeRibbonLock(external);
-  if (!a) return b;
-  if (!b) return a;
-  return b.modified > a.modified ? b : a;
-}
-function buildLockedRibbon(pin, liveIds, unknownHidden) {
-  const hiddenItems = {};
-  for (const id2 of Object.keys(pin)) hiddenItems[id2] = pin[id2] === true;
-  const unknownIds = [];
-  for (const id2 of liveIds) {
-    if (Object.prototype.hasOwnProperty.call(hiddenItems, id2)) continue;
-    hiddenItems[id2] = unknownHidden;
-    unknownIds.push(id2);
-  }
-  return { hiddenItems, unknownIds };
-}
-function ribbonMatches(live, expected) {
-  const liveIds = Object.keys(live);
-  const expectedIds = Object.keys(expected).filter((id2) => Object.prototype.hasOwnProperty.call(live, id2));
-  if (liveIds.length !== expectedIds.length) return false;
-  for (let i = 0; i < liveIds.length; i++) {
-    if (liveIds[i] !== expectedIds[i]) return false;
-    if (live[liveIds[i]] === true !== (expected[expectedIds[i]] === true)) return false;
-  }
-  return true;
-}
-function stampRibbonIntoLayout(layout, hiddenItems) {
-  const next = { ...layout };
-  next["left-ribbon"] = { hiddenItems: { ...hiddenItems } };
-  return next;
-}
-function withoutRibbon(layout) {
-  if (!layout || typeof layout !== "object" || Array.isArray(layout)) return layout;
-  if (!Object.prototype.hasOwnProperty.call(layout, "left-ribbon")) return layout;
-  const next = { ...layout };
-  delete next["left-ribbon"];
-  return next;
 }
 
 // src/core/sync.ts
@@ -10568,9 +10707,9 @@ function collectSessionHistory(data) {
 var FILE_TYPE = "workspace-mgr/workspace";
 var FILE_VERSION = 1;
 var WORKSPACE_FILE_SUFFIX = ".workspace.json";
-function exportFileName(sessionName) {
+function exportFileName(sessionName, suffix = WORKSPACE_FILE_SUFFIX) {
   const safe = sessionName.replace(/[\\/:*?"<>|#^[\]\p{Cc}]/gu, "-").replace(/^[.\s]+|[.\s]+$/g, "").slice(0, 100);
-  return (safe || "workspace") + WORKSPACE_FILE_SUFFIX;
+  return (safe || "workspace") + suffix;
 }
 function serializeWorkspace(session) {
   const { name, layout, windowBounds } = session;
@@ -10579,13 +10718,15 @@ function serializeWorkspace(session) {
 function isObject(value) {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
-function parseWorkspace(content) {
-  let file;
+function parseJson(content) {
   try {
-    file = JSON.parse(content.replace(/^﻿/, ""));
+    return JSON.parse(content.replace(/^﻿/, ""));
   } catch (e) {
-    return null;
+    return void 0;
   }
+}
+function parseWorkspace(content) {
+  const file = parseJson(content);
   if (!isObject(file) || file.type !== FILE_TYPE || file.version !== FILE_VERSION) return null;
   const workspace = file.workspace;
   if (!isObject(workspace) || typeof workspace.name !== "string") return null;
@@ -10595,76 +10736,81 @@ function parseWorkspace(content) {
   return { name, layout: workspace.layout, ...windowBounds ? { windowBounds } : {} };
 }
 
-// src/core/default-data.ts
-var DEFAULT_DATA = {
-  activeSessionId: null,
-  sessions: {},
-  sessionOrder: [],
-  language: "auto",
-  previewNext: true,
-  previewPrevious: true,
-  confirmDeleteByHotkey: true,
-  confirmQuickActions: false,
-  autoSaveOnSwitch: false,
-  warnOnUnsavedSwitch: true,
-  highlightUnsavedSessionChanges: true,
-  restoreSidebars: true,
-  statusBarQuickSwitcher: true,
-  groupFeatureEnabled: true,
-  macMenuBarEnabled: false,
-  menuBarNameColorLight: "",
-  menuBarNameColorDark: "",
-  ribbonSyncToFutureSessions: false,
-  syncedRibbonHiddenItems: null,
-  ribbonLockUnknownItems: "hidden",
-  ribbonLockAnnouncedIds: [],
-  windowRestoreMode: "size",
-  showFilterInput: false,
-  overlayDefaultFocus: "current-session",
-  showActiveSwitchCommand: false,
-  numberedSwitchCommands: true,
-  searchOverlayPosition: null,
-  searchOverlaySize: null,
-  groups: {},
-  groupOrder: [],
-  sessionGroups: {},
-  activeGroupId: null,
-  versionHistoryEnabled: true,
-  versionHistorySnapshotInterval: 5,
-  versionHistoryCtrlRmbRestore: true,
-  versionHistoryConfirmRestore: true,
-  statusBarModScrollSwitch: false,
-  statusBarScrollPreset: "trackpad",
-  statusBarScrollModifierMode: "none",
-  statusBarScrollThreshold: 30,
-  statusBarScrollCooldownMs: 500,
-  statusBarScrollResetMs: 250,
-  statusBarScrollInvert: false,
-  // Status-bar session-name colour (drives the --wsmgr-status-name-color CSS
-  // custom property), one value per Obsidian theme mode. Empty means "use the
-  // theme default".
-  statusBarNameColorLight: "",
-  statusBarNameColorDark: "",
-  // Unsaved-changes status-bar highlight colour (drives the
-  // --wsmgr-unsaved-color CSS custom property; the highlight background is a
-  // computed tint of this colour). Empty means "use the theme default".
-  unsavedHighlightColorLight: "",
-  unsavedHighlightColorDark: "",
-  statusBarActions: {
-    click: "sessionManager",
-    altClick: "nextSession",
-    modClick: "saveSession",
-    shiftClick: "none",
-    middleClick: "none",
-    altMiddleClick: "none",
-    modMiddleClick: "reloadWithoutSaving",
-    shiftMiddleClick: "none",
-    rightClick: "sessionMenu",
-    altRightClick: "none",
-    modRightClick: "restoreLatestHistory",
-    shiftRightClick: "none"
+// src/core/settings-file.ts
+var FILE_TYPE2 = "workspace-mgr/settings";
+var FILE_VERSION2 = 1;
+var UNGROUPED_ORDER_ID = "__all__";
+var SETTINGS_FILE_SUFFIX = ".workspace-settings.json";
+function serializeSettings(data) {
+  const settings = {};
+  for (const key of SETTINGS_KEYS) settings[key] = data[key];
+  const { deletedSessions: _deleted, ...workspaces } = buildSyncedSessionPayload(data);
+  return JSON.stringify({ type: FILE_TYPE2, version: FILE_VERSION2, settings, workspaces }, null, 2);
+}
+function isSettingValue(key, value) {
+  const fallback = DEFAULT_DATA[key];
+  if (fallback === null) return value === null || isObject(value);
+  if (isObject(fallback)) return isObject(value);
+  return typeof value === typeof fallback && Array.isArray(value) === Array.isArray(fallback);
+}
+var hasOwn = (map, key) => Object.prototype.hasOwnProperty.call(map, key);
+var asObject = (value) => isObject(value) ? value : {};
+var asIds = (value) => Array.isArray(value) ? value.filter((id2) => typeof id2 === "string") : [];
+var asName = (value) => typeof value === "string" ? value.trim() : "";
+function parseSettingsFile(content) {
+  const file = parseJson(content);
+  if (!isObject(file) || file.type !== FILE_TYPE2 || file.version !== FILE_VERSION2 || !isObject(file.workspaces)) return null;
+  const raw = file.workspaces;
+  const rawSettings = asObject(file.settings);
+  const settings = {};
+  for (const key of SETTINGS_KEYS) {
+    if (isSettingValue(key, rawSettings[key])) settings[key] = rawSettings[key];
   }
-};
+  const sessions = {};
+  for (const [id2, value] of Object.entries(asObject(raw.sessions))) {
+    const source = asObject(value);
+    const name = asName(source.name);
+    if (!isSafeSessionId(id2) || !name) return null;
+    const session = { id: id2, name };
+    if (isObject(source.layout) && isObject(source.layout.main)) session.layout = source.layout;
+    if (source.isDefault === true) session.isDefault = true;
+    const windowBounds = normalizeWindowBounds(source.windowBounds);
+    if (windowBounds) session.windowBounds = windowBounds;
+    sessions[id2] = session;
+  }
+  const sessionOrder = mergeOrder(asIds(raw.sessionOrder).filter((id2) => hasOwn(sessions, id2)), [], sessions);
+  if (sessionOrder.length === 0) return null;
+  const groups = {};
+  for (const [id2, value] of Object.entries(asObject(raw.groups))) {
+    const name = asName(asObject(value).name);
+    if (isSafeSessionId(id2) && name) groups[id2] = { id: id2, name };
+  }
+  const isGroup = (id2) => typeof id2 === "string" && hasOwn(groups, id2);
+  const groupOrder = mergeOrderWithWinner(
+    asIds(raw.groupOrder).filter((id2) => id2 === UNGROUPED_ORDER_ID || isGroup(id2)),
+    [],
+    groups,
+    [UNGROUPED_ORDER_ID]
+  );
+  const rawMemberships = asObject(raw.sessionGroups);
+  const sessionGroups = {};
+  for (const id2 of sessionOrder) {
+    const ids = asIds(rawMemberships[id2]).filter(isGroup);
+    if (ids.length > 0) sessionGroups[id2] = ids;
+  }
+  const active = raw.activeSessionId;
+  return {
+    settings,
+    sessions,
+    sessionOrder,
+    groups,
+    groupOrder,
+    sessionGroups,
+    activeSessionId: typeof active === "string" && hasOwn(sessions, active) ? active : sessionOrder[0],
+    activeGroupId: isGroup(raw.activeGroupId) ? raw.activeGroupId : null,
+    ribbonLock: normalizeRibbonLock(raw.ribbonLock)
+  };
+}
 
 // src/core/session/session-core.ts
 var LAYOUT_FLUX_MAX_MS = 3e4;
@@ -11853,6 +11999,10 @@ var SessionStore = class extends SessionSettings {
     current.layout = this.getCurrentWorkspaceLayout();
     current.modified = Date.now();
   }
+};
+
+// src/core/session/session-transfer.ts
+var SessionTransfer = class extends SessionStore {
   /** The portable file content for one workspace, or null if it has no saved layout. */
   exportSession(sessionId) {
     const session = this.data.sessions[sessionId];
@@ -11866,8 +12016,7 @@ var SessionStore = class extends SessionSettings {
   async importSession(content) {
     const imported = parseWorkspace(content);
     if (!imported) return null;
-    let name = imported.name;
-    for (let n = 2; this.isSessionNameTaken(name); n++) name = `${imported.name} (${n})`;
+    const name = this.getFreeSessionName(imported.name);
     const id2 = generateId();
     const session = this.createSessionRecord(id2, name, this.applyRibbonSyncToNewLayout(imported.layout));
     if (imported.windowBounds) session.windowBounds = imported.windowBounds;
@@ -11877,6 +12026,113 @@ var SessionStore = class extends SessionSettings {
     this.syncSessionCommands();
     await this.persistData();
     return name;
+  }
+  getFreeSessionName(wanted) {
+    let name = wanted;
+    for (let n = 2; this.isSessionNameTaken(name); n++) name = `${wanted} (${n})`;
+    return name;
+  }
+  /** The file content for every workspace, group and setting; `label` names the file. */
+  exportSettings(label) {
+    return { fileName: exportFileName(label, SETTINGS_FILE_SUFFIX), content: serializeSettings(this.data) };
+  }
+  /**
+   * Add the file's workspaces and groups to the existing ones. Workspaces get
+   * new ids (and a new name if theirs is taken), a group joins the one of the
+   * same name, and this vault's settings and ribbon lock are kept. Returns the
+   * number of workspaces added.
+   */
+  async mergeSettings(imported) {
+    const groupIds = {};
+    for (const gid of imported.groupOrder) {
+      const group = imported.groups[gid];
+      if (!group) continue;
+      const existing = Object.values(this.data.groups).find((g) => g.name === group.name);
+      groupIds[gid] = existing ? existing.id : generateId();
+      if (existing) continue;
+      this.data.groups[groupIds[gid]] = { id: groupIds[gid], name: group.name };
+      this.data.groupOrder.push(groupIds[gid]);
+    }
+    for (const oldId of imported.sessionOrder) {
+      const source = imported.sessions[oldId];
+      const id2 = generateId();
+      const layout = this.applyRibbonSyncToNewLayout(cloneJson(source.layout));
+      const session = this.createSessionRecord(id2, this.getFreeSessionName(source.name), layout);
+      if (source.windowBounds) session.windowBounds = { ...source.windowBounds };
+      this.data.sessions[id2] = session;
+      this.data.sessionOrder.push(id2);
+      const groups = (imported.sessionGroups[oldId] || []).map((gid) => groupIds[gid]);
+      if (groups.length > 0) this.data.sessionGroups[id2] = Array.from(new Set(groups));
+    }
+    this.updateStatusBar();
+    this.syncSessionCommands();
+    await this.persistData();
+    return imported.sessionOrder.length;
+  }
+  /**
+   * Make this vault match the file: workspaces, groups, settings and ribbon
+   * lock. The file's active workspace is loaded, as the old window layout would
+   * otherwise be auto-saved over it; if it cannot be loaded, nothing changes.
+   */
+  async replaceWithSettings(imported) {
+    if (this.refuseWhileLayoutInFlux()) return false;
+    const before = { ...this.data };
+    Object.assign(this.data, this.buildReplacement(imported));
+    const active = this.getActiveSession();
+    try {
+      await this.applyWorkspaceLayout(active == null ? void 0 : active.layout);
+    } catch (error) {
+      for (const key of Object.keys(this.data)) if (!(key in before)) delete this.data[key];
+      Object.assign(this.data, before);
+      this.reportLayoutFailure((active == null ? void 0 : active.name) || "", error);
+      this.updateStatusBar();
+      await this.persistData();
+      return false;
+    }
+    resolveLocale(this.data.language || "auto");
+    this.normalizeGroupFeatureState();
+    if (this.isVersionHistoryEnabled()) this.startHistorySnapshotTimer();
+    else this.stopHistorySnapshotTimer();
+    this.updateStatusBar();
+    this.syncSessionCommands();
+    await this.persistData();
+    return true;
+  }
+  buildReplacement(imported) {
+    var _a;
+    const now = Date.now();
+    const settings = {};
+    for (const key of SETTINGS_KEYS) {
+      settings[key] = cloneJson(key in imported.settings ? imported.settings[key] : DEFAULT_DATA[key]);
+    }
+    let deletedSessions = { ...this.data.deletedSessions };
+    for (const id2 of Object.keys(this.data.sessions)) {
+      if (!imported.sessions[id2]) deletedSessions = recordSessionTombstone(deletedSessions, id2, now);
+    }
+    const sessions = {};
+    for (const id2 of imported.sessionOrder) {
+      const current = this.data.sessions[id2];
+      const previous = current ? { ...current, history: (current.history || []).slice() } : null;
+      this.pushLayoutToHistory(previous);
+      sessions[id2] = { ...cloneJson(imported.sessions[id2]), modified: Math.max(now, (deletedSessions[id2] || 0) + 1) };
+      if ((_a = previous == null ? void 0 : previous.history) == null ? void 0 : _a.length) sessions[id2].history = previous.history;
+      delete deletedSessions[id2];
+    }
+    const lock = imported.ribbonLock || this.getRibbonLock();
+    return {
+      ...settings,
+      sessions,
+      deletedSessions,
+      sessionOrder: imported.sessionOrder.slice(),
+      sessionOrderModified: now,
+      groups: cloneJson(imported.groups),
+      groupOrder: imported.groupOrder.slice(),
+      groupOrderModified: now,
+      sessionGroups: cloneJson(imported.sessionGroups),
+      activeSessionId: imported.activeSessionId,
+      activeGroupId: imported.activeGroupId,
+      ribbonLock: lock && { ...lock, enabled: !!imported.ribbonLock && lock.enabled, modified: now }
+    };
   }
 };
 
@@ -11905,7 +12161,7 @@ function findSessionByName(data, name) {
   }
   return null;
 }
-var SessionService = class extends SessionStore {
+var SessionService = class extends SessionTransfer {
   constructor() {
     super(...arguments);
     /** Identifies the latest switch; an older chain that settles late is ignored. */
@@ -12444,7 +12700,7 @@ var SessionService = class extends SessionStore {
 };
 
 // src/core/persistence-service.ts
-var UNGROUPED_ORDER_ID = "__all__";
+var UNGROUPED_ORDER_ID2 = "__all__";
 var SESSION_FILE_MTIME_EPSILON_MS = 25;
 var BACKUP_ROTATION_INTERVAL = 36e5;
 var SESSION_KEYS = [
@@ -12459,49 +12715,6 @@ var SESSION_KEYS = [
   "activeGroupId",
   "deletedSessions",
   "ribbonLock"
-];
-var SETTINGS_KEYS = [
-  "language",
-  "previewNext",
-  "previewPrevious",
-  "confirmDeleteByHotkey",
-  "autoSaveOnSwitch",
-  "warnOnUnsavedSwitch",
-  "highlightUnsavedSessionChanges",
-  "restoreSidebars",
-  "statusBarQuickSwitcher",
-  "statusBarModScrollSwitch",
-  "groupFeatureEnabled",
-  "macMenuBarEnabled",
-  "overlayDefaultFocus",
-  "searchOverlayPosition",
-  "searchOverlaySize",
-  "versionHistoryEnabled",
-  "versionHistorySnapshotInterval",
-  "versionHistoryCtrlRmbRestore",
-  "versionHistoryConfirmRestore",
-  "statusBarScrollPreset",
-  "statusBarScrollModifierMode",
-  "statusBarScrollThreshold",
-  "statusBarScrollCooldownMs",
-  "statusBarScrollResetMs",
-  "statusBarScrollInvert",
-  "statusBarActions",
-  "confirmQuickActions",
-  "showFilterInput",
-  "showActiveSwitchCommand",
-  "numberedSwitchCommands",
-  "statusBarNameColorLight",
-  "statusBarNameColorDark",
-  "unsavedHighlightColorLight",
-  "unsavedHighlightColorDark",
-  "ribbonSyncToFutureSessions",
-  "syncedRibbonHiddenItems",
-  "ribbonLockUnknownItems",
-  "ribbonLockAnnouncedIds",
-  "windowRestoreMode",
-  "menuBarNameColorLight",
-  "menuBarNameColorDark"
 ];
 function orderStamp(value) {
   return typeof value === "number" && isFinite(value) ? value : 0;
@@ -12621,7 +12834,7 @@ var PersistenceService = class {
     const seenGroups = {};
     const groupOrder = [];
     for (const gid of rawGroupOrder) {
-      if (gid !== UNGROUPED_ORDER_ID && !groups[gid]) continue;
+      if (gid !== UNGROUPED_ORDER_ID2 && !groups[gid]) continue;
       if (seenGroups[gid]) continue;
       seenGroups[gid] = true;
       groupOrder.push(gid);
@@ -12771,7 +12984,7 @@ var PersistenceService = class {
       baseline.groupOrder
     );
     const sessionOrder = sessionWinner === "local" ? mergeOrder(local.sessionOrder, external.sessionOrder, mergedSessions) : mergeOrder(external.sessionOrder, local.sessionOrder, mergedSessions);
-    const groupOrder = groupWinner === "local" ? mergeOrderWithWinner(local.groupOrder, external.groupOrder, groups, [UNGROUPED_ORDER_ID]) : mergeOrderWithWinner(external.groupOrder, local.groupOrder, groups, [UNGROUPED_ORDER_ID]);
+    const groupOrder = groupWinner === "local" ? mergeOrderWithWinner(local.groupOrder, external.groupOrder, groups, [UNGROUPED_ORDER_ID2]) : mergeOrderWithWinner(external.groupOrder, local.groupOrder, groups, [UNGROUPED_ORDER_ID2]);
     return this.normalizeSessionData({
       ribbonLock: mergeRibbonLock(local.ribbonLock, external.ribbonLock),
       activeSessionId: local.activeSessionId || external.activeSessionId,
@@ -13590,6 +13803,7 @@ function resolveSaveDialog() {
   return null;
 }
 async function saveExportFile(app, fileName, content) {
+  var _a;
   const showSaveDialog = resolveSaveDialog();
   if (showSaveDialog) {
     const result = await showSaveDialog({
@@ -13601,9 +13815,10 @@ async function saveExportFile(app, fileName, content) {
     await fs.promises.writeFile(result.filePath, content);
     return result.filePath;
   }
-  const base = fileName.slice(0, -WORKSPACE_FILE_SUFFIX.length);
+  const suffix = ((_a = /\.[^.]+\.json$/.exec(fileName)) == null ? void 0 : _a[0]) || "";
+  const base = fileName.slice(0, fileName.length - suffix.length);
   let path = fileName;
-  for (let n = 2; await app.vault.adapter.exists(path); n++) path = `${base} (${n})${WORKSPACE_FILE_SUFFIX}`;
+  for (let n = 2; await app.vault.adapter.exists(path); n++) path = `${base} (${n})${suffix}`;
   await app.vault.adapter.write(path, content);
   return path;
 }
@@ -13792,7 +14007,7 @@ function renderStatusBar(host) {
 }
 
 // src/statusbar-actions.ts
-var import_obsidian14 = require("obsidian");
+var import_obsidian16 = require("obsidian");
 
 // src/modals/session-manager-modal.ts
 var import_obsidian10 = require("obsidian");
@@ -13908,7 +14123,7 @@ function openSessionContextMenu(options) {
   item(L2.contextDuplicateSession, "copy", options.onDuplicate);
   item(L2.contextRenameSession, "pencil", options.onRename);
   item(L2.contextVersionHistory, "history", options.onVersionHistory);
-  item(L2.contextExportWorkspace, "download", options.onExport);
+  item(L2.importExport, "arrow-left-right", options.onImportExport);
   item(L2.contextPinWindowSize, "app-window", options.onPinWindowSize);
   item(L2.contextClearWindowSize, "x-square", options.onClearWindowSize);
   if (options.showMoveToGroup && options.onMoveToGroup && options.plugin.getOrderedGroups) {
@@ -14195,11 +14410,11 @@ function deleteSessionWithPrompt(options) {
 }
 
 // src/session-context-actions.ts
-function hasOwn(options, key) {
+function hasOwn2(options, key) {
   return Object.prototype.hasOwnProperty.call(options, key);
 }
 function optionOrDefault(options, key, fallback) {
-  return hasOwn(options, key) ? options[key] : fallback;
+  return hasOwn2(options, key) ? options[key] : fallback;
 }
 function call(fn) {
   if (typeof fn === "function") fn();
@@ -14238,7 +14453,7 @@ function createSessionContextMenuOptions(options) {
   const app = opts.app || (plugin ? plugin.app : null);
   const session = opts.session;
   if (!plugin || !app || !session) return null;
-  const isActive = hasOwn(opts, "isActive") ? !!opts.isActive : session.id === plugin.data.activeSessionId;
+  const isActive = hasOwn2(opts, "isActive") ? !!opts.isActive : session.id === plugin.data.activeSessionId;
   const getViewGroupId = typeof opts.getViewGroupId === "function" ? opts.getViewGroupId : () => null;
   function defaultSave() {
     return callAfter(plugin.saveActiveSession(), () => refreshSessions(opts));
@@ -14284,7 +14499,7 @@ function createSessionContextMenuOptions(options) {
     });
   }
   function defaultDelete() {
-    const confirmMessage = hasOwn(opts, "deleteConfirmMessage") ? opts.deleteConfirmMessage : isActive ? L2.confirmDeleteActive(session.name) : L2.confirmDelete(session.name);
+    const confirmMessage = hasOwn2(opts, "deleteConfirmMessage") ? opts.deleteConfirmMessage : isActive ? L2.confirmDeleteActive(session.name) : L2.confirmDelete(session.name);
     return deleteSessionWithPrompt({
       app,
       plugin,
@@ -14336,7 +14551,7 @@ function createSessionContextMenuOptions(options) {
     onRemoveFromGroup: opts.onRemoveFromGroup || defaultRemoveFromGroup,
     onMoveToGroup: opts.onMoveToGroup || defaultMoveToGroup,
     onVersionHistory: opts.onVersionHistory || defaultVersionHistory,
-    onExport: () => plugin.exportWorkspace(session.id),
+    onImportExport: () => plugin.openImportExport({ sessionId: session.id, onImported: () => refreshGroupsAndSessions(opts) }),
     onPinWindowSize: canPin ? defaultPinWindowSize : void 0,
     onClearWindowSize: canClear ? defaultClearWindowSize : void 0
   };
@@ -14349,7 +14564,7 @@ function openSessionContextMenu2(options) {
 
 // src/modals/session-manager-modal.ts
 var UNGROUPED_KEY = "__ungrouped__";
-var UNGROUPED_ORDER_ID2 = "__all__";
+var UNGROUPED_ORDER_ID3 = "__all__";
 var SessionManagerModal = class extends import_obsidian10.Modal {
   constructor(app, plugin) {
     super(app);
@@ -14395,8 +14610,8 @@ var SessionManagerModal = class extends import_obsidian10.Modal {
       }
     });
     const toolbar = contentEl.createDiv({ cls: "wsmgr-manager-groups-toolbar" });
-    const importBtn = toolbar.createEl("button", { text: L2.cmdImportWorkspace, cls: "wsmgr-manager-group-add" });
-    importBtn.addEventListener("click", () => this.plugin.importWorkspace(() => this.renderList()));
+    const importExportBtn = toolbar.createEl("button", { text: L2.importExport, cls: "wsmgr-manager-group-add" });
+    importExportBtn.addEventListener("click", () => this.plugin.openImportExport({ onImported: () => this.renderList() }));
     if (this.plugin.isGroupFeatureEnabled()) {
       const addGroupBtn = toolbar.createEl("button", { text: L2.groupCreateNew, cls: "wsmgr-manager-group-add" });
       addGroupBtn.addEventListener("click", () => {
@@ -14743,11 +14958,11 @@ var SessionManagerModal = class extends import_obsidian10.Modal {
       const ungrouped = this.getUngroupedSessions().filter((s) => this.matchesFilter(s));
       const groupsById = {};
       for (const group of this.plugin.getOrderedGroups()) groupsById[group.id] = group;
-      const order = this.plugin.getOrderedGroupTabIds().filter((id2) => id2 === UNGROUPED_ORDER_ID2 ? ungrouped.length > 0 : !!groupsById[id2]);
+      const order = this.plugin.getOrderedGroupTabIds().filter((id2) => id2 === UNGROUPED_ORDER_ID3 ? ungrouped.length > 0 : !!groupsById[id2]);
       order.forEach((id2, idx) => {
         const moveOptions = { orderId: id2, visibleOrder: order, canMoveUp: idx > 0, canMoveDown: idx < order.length - 1 };
         const section = this.listEl.createDiv({ cls: "wsmgr-manager-group-section" });
-        if (id2 === UNGROUPED_ORDER_ID2) {
+        if (id2 === UNGROUPED_ORDER_ID3) {
           this.renderGroupHeader(section, UNGROUPED_KEY, L2.ribbonUngrouped, moveOptions);
           if (!this.collapsed.has(UNGROUPED_KEY)) {
             const body = section.createDiv({ cls: "wsmgr-manager-group-body" });
@@ -14875,10 +15090,83 @@ var UnsavedSwitchModal = class extends import_obsidian11.Modal {
   }
 };
 
-// src/workspace-menu.ts
+// src/modals/import-export-modal.ts
 var import_obsidian12 = require("obsidian");
+var ImportExportModal = class extends import_obsidian12.Modal {
+  constructor(app, plugin, options = {}) {
+    super(app);
+    this.plugin = plugin;
+    this.options = options;
+  }
+  onOpen() {
+    this.titleEl.setText(L.importExport);
+    this.render();
+  }
+  render() {
+    var _a, _b;
+    const L2 = L;
+    const { contentEl, plugin } = this;
+    contentEl.empty();
+    const sessions = plugin.getAllSessions();
+    const preferred = [this.options.sessionId, (_a = plugin.getActiveSession()) == null ? void 0 : _a.id].find((id2) => sessions.some((s) => s.id === id2));
+    let exportId = preferred || ((_b = sessions[0]) == null ? void 0 : _b.id) || "";
+    const onImported = () => {
+      var _a2, _b2;
+      if (this.contentEl.isConnected) this.render();
+      (_b2 = (_a2 = this.options).onImported) == null ? void 0 : _b2.call(_a2);
+    };
+    new import_obsidian12.Setting(contentEl).setName(L2.exportSettings).setDesc(L2.exportSettingsDesc).addButton((b) => b.setButtonText(L2.settingsExportSessionsBtn).onClick(() => void plugin.exportSettings()));
+    new import_obsidian12.Setting(contentEl).setName(L2.exportWorkspace).setDesc(L2.exportWorkspaceDesc).addDropdown((d) => {
+      for (const s of sessions) d.addOption(s.id, s.name);
+      d.setValue(exportId).onChange((v) => {
+        exportId = v;
+      });
+    }).addButton((b) => b.setButtonText(L2.settingsExportSessionsBtn).onClick(() => void plugin.exportWorkspace(exportId)));
+    new import_obsidian12.Setting(contentEl).setName(L2.importSettings).setDesc(L2.importSettingsDesc).addButton((b) => b.setButtonText(L2.importWorkspaceBtn).onClick(() => plugin.importSettings(onImported)));
+    new import_obsidian12.Setting(contentEl).setName(L2.importWorkspace).setDesc(L2.importWorkspaceDesc).addButton((b) => b.setButtonText(L2.importWorkspaceBtn).onClick(() => plugin.importWorkspace(onImported)));
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+};
+
+// src/modals/import-mode-modal.ts
+var import_obsidian13 = require("obsidian");
+var ImportModeModal = class extends import_obsidian13.Modal {
+  constructor(app, fileName, workspaceCount, onMerge, onReplace) {
+    super(app);
+    this.fileName = fileName;
+    this.workspaceCount = workspaceCount;
+    this.onMerge = onMerge;
+    this.onReplace = onReplace;
+  }
+  onOpen() {
+    const L2 = L;
+    const { contentEl } = this;
+    this.titleEl.setText(L2.importSettings);
+    contentEl.createEl("p", { text: L2.settingsImportFound(this.fileName, this.workspaceCount) });
+    contentEl.createEl("p", { text: L2.settingsImportMergeDesc });
+    contentEl.createEl("p", { text: L2.settingsImportReplaceDesc });
+    const buttons = contentEl.createDiv({ cls: "wsmgr-confirm-buttons" });
+    const add = (text, cls, onClick) => {
+      buttons.createEl("button", { text, cls }).addEventListener("click", () => {
+        this.close();
+        onClick == null ? void 0 : onClick();
+      });
+    };
+    add(L2.cancel, "");
+    add(L2.settingsImportReplace, "mod-warning", this.onReplace);
+    add(L2.settingsImportMerge, "mod-cta", this.onMerge);
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+};
+
+// src/workspace-menu.ts
+var import_obsidian14 = require("obsidian");
 var PINNED_WINDOW_ICON = "app-window";
-var UNGROUPED_ORDER_ID3 = "__all__";
+var UNGROUPED_ORDER_ID4 = "__all__";
 function addGroupedSessionItems(menu, plugin, options) {
   const L2 = L;
   const activeId = plugin.data.activeSessionId;
@@ -14903,7 +15191,7 @@ function addGroupedSessionItems(menu, plugin, options) {
   for (const group of plugin.getOrderedGroups()) groupsById[group.id] = group;
   let wroteBlock = false;
   for (const id2 of plugin.getOrderedGroupTabIds()) {
-    if (id2 === UNGROUPED_ORDER_ID3) {
+    if (id2 === UNGROUPED_ORDER_ID4) {
       const ungrouped = allSessions.filter((s) => !sessionGroups[s.id] || sessionGroups[s.id].length === 0);
       if (ungrouped.length === 0) continue;
       if (wroteBlock) {
@@ -14931,7 +15219,7 @@ function showMenu(menu, event) {
   else menu.showAtPosition({ x: 0, y: 0 });
 }
 function openMoveToGroupMenu(groups, onMove, event) {
-  const menu = new import_obsidian12.Menu();
+  const menu = new import_obsidian14.Menu();
   for (const group of groups) {
     menu.addItem(
       (item) => item.setTitle(group.name).setIcon("folder").onClick(() => void onMove(group.id))
@@ -14941,7 +15229,7 @@ function openMoveToGroupMenu(groups, onMove, event) {
 }
 function buildWorkspaceMenu(plugin) {
   const L2 = L;
-  const menu = new import_obsidian12.Menu();
+  const menu = new import_obsidian14.Menu();
   const active = plugin.getActiveSession();
   const actions = active ? createSessionContextMenuOptions({
     plugin,
@@ -14977,7 +15265,7 @@ function buildWorkspaceMenu(plugin) {
     add(L2.contextRenameSession, "pencil", () => actions.onRename());
     add(L2.contextDuplicateSession, "copy", () => actions.onDuplicate());
     add(L2.contextVersionHistory, "history", () => actions.onVersionHistory());
-    add(L2.contextExportWorkspace, "download", () => actions.onExport());
+    add(L2.importExport, "arrow-left-right", () => actions.onImportExport());
     if (actions.onPinWindowSize) add(L2.contextPinWindowSize, PINNED_WINDOW_ICON, () => actions.onPinWindowSize());
     if (actions.onClearWindowSize) add(L2.contextClearWindowSize, "x-square", () => actions.onClearWindowSize());
     const groups = plugin.isGroupFeatureEnabled() ? plugin.getOrderedGroups() : [];
@@ -15000,11 +15288,11 @@ function openWorkspaceMenu(plugin, event) {
 }
 
 // src/settings-context-menu.ts
-var import_obsidian13 = require("obsidian");
+var import_obsidian15 = require("obsidian");
 function openSettingsContextMenu(options) {
   const L2 = L;
   const { plugin } = options;
-  const menu = new import_obsidian13.Menu();
+  const menu = new import_obsidian15.Menu();
   const changed = () => {
     if (typeof options.onChanged === "function") options.onChanged();
   };
@@ -15091,12 +15379,12 @@ var ACTIONS = [
     run: (plugin) => {
       const L2 = L;
       if (!plugin.isVersionHistoryEnabled()) {
-        new import_obsidian14.Notice(L2.historyNoEntries);
+        new import_obsidian16.Notice(L2.historyNoEntries);
         return;
       }
       const activeSession = plugin.getActiveSession();
       if (!activeSession || !activeSession.history || activeSession.history.length === 0) {
-        new import_obsidian14.Notice(L2.historyNoEntries);
+        new import_obsidian16.Notice(L2.historyNoEntries);
         return;
       }
       if (plugin.isVersionHistoryConfirmRestoreEnabled()) {
@@ -15259,14 +15547,14 @@ function setupStatusBar(plugin) {
 }
 
 // src/settings-tab.ts
-var import_obsidian15 = require("obsidian");
-var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
+var import_obsidian17 = require("obsidian");
+var WorkspaceMgrSettingTab = class extends import_obsidian17.PluginSettingTab {
   constructor(app, plugin) {
     super(app, plugin);
     this.host = plugin;
   }
   display() {
-    var _a, _b, _c;
+    var _a;
     const L2 = L;
     const { containerEl } = this;
     containerEl.empty();
@@ -15275,7 +15563,7 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
       cls: "wsmgr-settings-notice",
       text: 'The core Obsidian "Workspace" plugin must be enabled for Workspace Manager to work.'
     });
-    new import_obsidian15.Setting(containerEl).setName("Status bar session name colour (light theme)").setDesc("Colour of the session name shown in the status bar when using a light theme.").addColorPicker((cp) => {
+    new import_obsidian17.Setting(containerEl).setName("Status bar session name colour (light theme)").setDesc("Colour of the session name shown in the status bar when using a light theme.").addColorPicker((cp) => {
       const current = data.statusBarNameColorLight || "";
       if (current) cp.setValue(current);
       cp.onChange(async (value) => {
@@ -15289,7 +15577,7 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
         this.display();
       })
     );
-    new import_obsidian15.Setting(containerEl).setName("Status bar session name colour (dark theme)").setDesc("Colour of the session name shown in the status bar when using a dark theme.").addColorPicker((cp) => {
+    new import_obsidian17.Setting(containerEl).setName("Status bar session name colour (dark theme)").setDesc("Colour of the session name shown in the status bar when using a dark theme.").addColorPicker((cp) => {
       const current = data.statusBarNameColorDark || "";
       if (current) cp.setValue(current);
       cp.onChange(async (value) => {
@@ -15303,27 +15591,27 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
         this.display();
       })
     );
-    new import_obsidian15.Setting(containerEl).setName(L2.contextCustomizeClicks).setDesc("Choose what happens when you click, \u2318-click, or \u2325-click the session name in the status bar.").addButton(
+    new import_obsidian17.Setting(containerEl).setName(L2.contextCustomizeClicks).setDesc("Choose what happens when you click, \u2318-click, or \u2325-click the session name in the status bar.").addButton(
       (b) => b.setButtonText(L2.contextCustomizeClicks).onClick(() => {
         new CustomizeClicksModal(this.host.app, this.host).open();
       })
     );
-    new import_obsidian15.Setting(containerEl).setName(L2.settingsAutoSaveOnSwitch).setDesc(L2.settingsAutoSaveOnSwitchDesc).addToggle(
+    new import_obsidian17.Setting(containerEl).setName(L2.settingsAutoSaveOnSwitch).setDesc(L2.settingsAutoSaveOnSwitchDesc).addToggle(
       (t) => t.setValue(this.host.session.isAutoSaveOnSwitchEnabled()).onChange(async (v) => {
         await this.host.session.setAutoSaveOnSwitch(v);
       })
     );
-    new import_obsidian15.Setting(containerEl).setName(L2.settingsWarnUnsavedSwitch).setDesc(L2.settingsWarnUnsavedSwitchDesc).addToggle(
+    new import_obsidian17.Setting(containerEl).setName(L2.settingsWarnUnsavedSwitch).setDesc(L2.settingsWarnUnsavedSwitchDesc).addToggle(
       (t) => t.setValue(this.host.session.isWarnOnUnsavedSwitchEnabled()).onChange(async (v) => {
         await this.host.session.setSetting("warnOnUnsavedSwitch", v);
       })
     );
-    new import_obsidian15.Setting(containerEl).setName(L2.settingsHighlightUnsavedSessionChanges).setDesc(L2.settingsHighlightUnsavedSessionChangesDesc).addToggle(
+    new import_obsidian17.Setting(containerEl).setName(L2.settingsHighlightUnsavedSessionChanges).setDesc(L2.settingsHighlightUnsavedSessionChangesDesc).addToggle(
       (t) => t.setValue(this.host.session.isUnsavedStatusBarHighlightEnabled()).onChange(async (v) => {
         await this.host.session.setSetting("highlightUnsavedSessionChanges", v);
       })
     );
-    new import_obsidian15.Setting(containerEl).setName("Unsaved highlight colour (light theme)").setDesc("Colour of the status bar when there are unsaved changes, using a light theme.").addColorPicker((cp) => {
+    new import_obsidian17.Setting(containerEl).setName("Unsaved highlight colour (light theme)").setDesc("Colour of the status bar when there are unsaved changes, using a light theme.").addColorPicker((cp) => {
       const current = data.unsavedHighlightColorLight || "";
       if (current) cp.setValue(current);
       cp.onChange(async (value) => {
@@ -15337,7 +15625,7 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
         this.display();
       })
     );
-    new import_obsidian15.Setting(containerEl).setName("Unsaved highlight colour (dark theme)").setDesc("Colour of the status bar when there are unsaved changes, using a dark theme.").addColorPicker((cp) => {
+    new import_obsidian17.Setting(containerEl).setName("Unsaved highlight colour (dark theme)").setDesc("Colour of the status bar when there are unsaved changes, using a dark theme.").addColorPicker((cp) => {
       const current = data.unsavedHighlightColorDark || "";
       if (current) cp.setValue(current);
       cp.onChange(async (value) => {
@@ -15351,8 +15639,8 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
         this.display();
       })
     );
-    new import_obsidian15.Setting(containerEl).setName(L2.settingsSectionGroups).setHeading();
-    new import_obsidian15.Setting(containerEl).setName(L2.contextToggleGroups).setDesc(L2.settingsSectionGroupsDesc).addToggle(
+    new import_obsidian17.Setting(containerEl).setName(L2.settingsSectionGroups).setHeading();
+    new import_obsidian17.Setting(containerEl).setName(L2.contextToggleGroups).setDesc(L2.settingsSectionGroupsDesc).addToggle(
       (t) => t.setValue(this.host.session.isGroupFeatureEnabled()).onChange(async (v) => {
         await this.host.session.setGroupFeatureEnabled(v);
         this.display();
@@ -15365,7 +15653,7 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
         const created = await this.host.session.createGroupValidated(name);
         if (created) this.display();
       };
-      new import_obsidian15.Setting(containerEl).setName(L2.settingsGroupCreate).setDesc(L2.settingsGroupCreateDesc).addText((t) => {
+      new import_obsidian17.Setting(containerEl).setName(L2.settingsGroupCreate).setDesc(L2.settingsGroupCreateDesc).addText((t) => {
         t.setPlaceholder(L2.settingsGroupCreatePlaceholder);
         newGroupInputEl = t.inputEl;
         t.inputEl.addEventListener("keydown", (e) => {
@@ -15373,7 +15661,7 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
           void createGroupFromInput();
         });
       }).addButton((b) => b.setButtonText(L2.settingsGroupCreateBtn).onClick(() => void createGroupFromInput()));
-      new import_obsidian15.Setting(containerEl).setName(L2.settingsGroupOrder).setDesc(L2.settingsGroupOrderDesc).addButton(
+      new import_obsidian17.Setting(containerEl).setName(L2.settingsGroupOrder).setDesc(L2.settingsGroupOrderDesc).addButton(
         (b) => b.setButtonText(L2.settingsGroupSortAZ).onClick(async () => {
           await this.host.session.sortGroupsByName();
           this.display();
@@ -15397,14 +15685,14 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
       });
       order.forEach((id2, idx) => {
         if (id2 === "__all__") {
-          const row = new import_obsidian15.Setting(containerEl).setName(L2.ribbonUngrouped);
+          const row = new import_obsidian17.Setting(containerEl).setName(L2.ribbonUngrouped);
           row.nameEl.addClass("wsmgr-settings-ungrouped");
           addMoveButtons(row, id2, idx);
           return;
         }
         const group = groupsById[id2];
         if (!group) return;
-        addMoveButtons(new import_obsidian15.Setting(containerEl).setName(group.name), id2, idx).addExtraButton(
+        addMoveButtons(new import_obsidian17.Setting(containerEl).setName(group.name), id2, idx).addExtraButton(
           (b) => b.setIcon("pencil").setTooltip(L2.groupContextRename).onClick(() => {
             new RenameModal(
               this.host.app,
@@ -15431,26 +15719,20 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
         );
       });
     }
-    new import_obsidian15.Setting(containerEl).setName(L2.settingsSessionOrder).setDesc(L2.settingsSessionOrderDesc).addButton(
+    new import_obsidian17.Setting(containerEl).setName(L2.settingsSessionOrder).setDesc(L2.settingsSessionOrderDesc).addButton(
       (b) => b.setButtonText(L2.settingsGroupSortAZ).onClick(async () => {
-        var _a2, _b2;
+        var _a2, _b;
         await this.host.session.sortSessionsByName();
-        (_b2 = (_a2 = this.host).updateStatusBar) == null ? void 0 : _b2.call(_a2);
+        (_b = (_a2 = this.host).updateStatusBar) == null ? void 0 : _b.call(_a2);
       })
     );
-    const exportable = this.host.session.getOrderedSessionsUnfiltered();
-    let exportId = ((_a = this.host.session.getActiveSession()) == null ? void 0 : _a.id) || ((_b = exportable[0]) == null ? void 0 : _b.id) || "";
-    new import_obsidian15.Setting(containerEl).setName(L2.settingsTransfer).setDesc(L2.settingsTransferDesc).addDropdown((d) => {
-      for (const s of exportable) d.addOption(s.id, s.name);
-      if (exportId) d.setValue(exportId);
-      d.onChange((v) => {
-        exportId = v;
-      });
-    }).addButton((b) => b.setButtonText(L2.settingsExportSessionsBtn).onClick(() => void this.host.exportWorkspace(exportId))).addButton((b) => b.setButtonText(L2.importWorkspaceBtn).onClick(() => this.host.importWorkspace(() => this.display())));
-    new import_obsidian15.Setting(containerEl).setName("Ribbon").setHeading();
+    new import_obsidian17.Setting(containerEl).setName(L2.importExport).setDesc(L2.importExportDesc).addButton(
+      (b) => b.setButtonText(L2.importExport).onClick(() => this.host.openImportExport({ onImported: () => this.display() }))
+    );
+    new import_obsidian17.Setting(containerEl).setName("Ribbon").setHeading();
     if (this.host.canLockRibbon()) {
       const locked = this.host.session.isRibbonLocked();
-      const lockSetting = new import_obsidian15.Setting(containerEl).setName(L2.cmdRibbonLock).setDesc(
+      const lockSetting = new import_obsidian17.Setting(containerEl).setName(L2.cmdRibbonLock).setDesc(
         locked ? "Locked. Every workspace switch, layout load and restart puts the left ribbon back to the locked icon order and visibility. Hand edits are undone \u2014 update the lock to keep them." : "Freeze the left ribbon as it is now (icon order and which icons are hidden), so switching workspaces can no longer change it. Every saved layout carries its own ribbon snapshot; while locked, they all get this one instead."
       );
       if (locked) {
@@ -15473,7 +15755,7 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
           })
         );
       }
-      new import_obsidian15.Setting(containerEl).setName("Icons not in the lock").setDesc(
+      new import_obsidian17.Setting(containerEl).setName("Icons not in the lock").setDesc(
         "How icons the lock does not know about (a newly installed plugin, a renamed command) appear. They are always added at the end of the ribbon, and a notice names them once."
       ).addDropdown((d) => {
         d.addOption("hidden", "Hidden");
@@ -15485,8 +15767,8 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
     }
     if (!this.host.session.isRibbonLocked()) {
       const allSessions = this.host.session.getOrderedSessionsUnfiltered();
-      let ribbonSourceId = allSessions.some((s) => s.id === data.activeSessionId) ? data.activeSessionId : ((_c = allSessions[0]) == null ? void 0 : _c.id) || "";
-      new import_obsidian15.Setting(containerEl).setName("Sync left ribbon").setDesc(
+      let ribbonSourceId = allSessions.some((s) => s.id === data.activeSessionId) ? data.activeSessionId : ((_a = allSessions[0]) == null ? void 0 : _a.id) || "";
+      new import_obsidian17.Setting(containerEl).setName("Sync left ribbon").setDesc(
         "Copy the selected workspace's saved left ribbon (icon order and which icons are hidden) into every other workspace. A one-time copy; the lock above keeps the ribbon fixed instead."
       ).addDropdown((d) => {
         for (const s of allSessions) d.addOption(s.id, s.name);
@@ -15498,20 +15780,20 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
         (b) => b.setButtonText("Sync now").onClick(async () => {
           if (!ribbonSourceId) return;
           const ok = await this.host.session.syncRibbonFromSession(ribbonSourceId);
-          new import_obsidian15.Notice(
+          new import_obsidian17.Notice(
             ok ? "Ribbon layout synced to all workspaces." : "That workspace has no saved ribbon layout yet \u2014 switch to it once, then try again."
           );
         })
       );
-      new import_obsidian15.Setting(containerEl).setName("Also sync new workspaces automatically").setDesc("Give every new workspace the same ribbon order and visibility.").addToggle(
+      new import_obsidian17.Setting(containerEl).setName("Also sync new workspaces automatically").setDesc("Give every new workspace the same ribbon order and visibility.").addToggle(
         (t) => t.setValue(!!data.ribbonSyncToFutureSessions).onChange(async (v) => {
           await this.host.session.setRibbonSyncToFutureSessions(v);
         })
       );
     }
     if (this.host.canPinWindowSize()) {
-      new import_obsidian15.Setting(containerEl).setName("Window size").setHeading();
-      new import_obsidian15.Setting(containerEl).setName("Restore pinned window").setDesc(
+      new import_obsidian17.Setting(containerEl).setName("Window size").setHeading();
+      new import_obsidian17.Setting(containerEl).setName("Restore pinned window").setDesc(
         `A workspace remembers Obsidian's window size only after "` + L2.contextPinWindowSize + `" (workspace menu, a workspace's right-click menu, or the command palette); switching to it then restores that size. "Size + location" also moves the window back, and re-maximizes or re-enters full screen if it was pinned that way. A window pinned on a display that is no longer attached is brought onto a visible one. Main window only.`
       ).addDropdown((d) => {
         d.addOption("size", "Size only");
@@ -15521,7 +15803,7 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
         });
       });
     }
-    new import_obsidian15.Setting(containerEl).setName(L2.settingsMenuBarEnabled).setDesc(L2.settingsMenuBarEnabledDesc).addToggle(
+    new import_obsidian17.Setting(containerEl).setName(L2.settingsMenuBarEnabled).setDesc(L2.settingsMenuBarEnabledDesc).addToggle(
       (t) => t.setValue(!!data.macMenuBarEnabled).onChange(async (v) => {
         await this.host.session.setSetting("macMenuBarEnabled", v);
         this.host.updateMacMenuBar();
@@ -15529,7 +15811,7 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
       })
     );
     if (data.macMenuBarEnabled) {
-      new import_obsidian15.Setting(containerEl).setName("Menu bar text colour (light theme)").setDesc(
+      new import_obsidian17.Setting(containerEl).setName("Menu bar text colour (light theme)").setDesc(
         "Colour of the vault/workspace text in the macOS menu bar under a light theme. Leave unset to use the native system colour, which adapts to your wallpaper automatically."
       ).addColorPicker((cp) => {
         const current = data.menuBarNameColorLight || "";
@@ -15545,7 +15827,7 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
           this.display();
         })
       );
-      new import_obsidian15.Setting(containerEl).setName("Menu bar text colour (dark theme)").setDesc(
+      new import_obsidian17.Setting(containerEl).setName("Menu bar text colour (dark theme)").setDesc(
         "Colour of the vault/workspace text in the macOS menu bar under a dark theme. Leave unset to use the native system colour, which adapts to your wallpaper automatically."
       ).addColorPicker((cp) => {
         const current = data.menuBarNameColorDark || "";
@@ -15562,22 +15844,22 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
         })
       );
     }
-    new import_obsidian15.Setting(containerEl).setName(L2.settingsRestoreSidebars).setDesc(L2.settingsRestoreSidebarsDesc).addToggle(
+    new import_obsidian17.Setting(containerEl).setName(L2.settingsRestoreSidebars).setDesc(L2.settingsRestoreSidebarsDesc).addToggle(
       (t) => t.setValue(this.host.session.isSidebarRestoreEnabled()).onChange(async (v) => {
         await this.host.session.setSetting("restoreSidebars", v);
       })
     );
-    new import_obsidian15.Setting(containerEl).setName(L2.settingsNumberedSwitchCommands).setDesc(L2.settingsNumberedSwitchCommandsDesc).addToggle(
+    new import_obsidian17.Setting(containerEl).setName(L2.settingsNumberedSwitchCommands).setDesc(L2.settingsNumberedSwitchCommandsDesc).addToggle(
       (t) => t.setValue(data.numberedSwitchCommands !== false).onChange(async (v) => {
         await this.host.session.setSetting("numberedSwitchCommands", v);
       })
     );
-    new import_obsidian15.Setting(containerEl).setName(L2.settingsVersionHistoryEnabled).setDesc(L2.settingsVersionHistoryEnabledDesc).addToggle(
+    new import_obsidian17.Setting(containerEl).setName(L2.settingsVersionHistoryEnabled).setDesc(L2.settingsVersionHistoryEnabledDesc).addToggle(
       (t) => t.setValue(this.host.session.isVersionHistoryEnabled()).onChange(async (v) => {
         await this.host.session.setSetting("versionHistoryEnabled", v);
       })
     );
-    new import_obsidian15.Setting(containerEl).setName(L2.settingsLanguage).addDropdown((d) => {
+    new import_obsidian17.Setting(containerEl).setName(L2.settingsLanguage).addDropdown((d) => {
       d.addOption("auto", "Auto");
       for (const lang of LANG_ORDER) d.addOption(lang, LANG_OPTIONS[lang]);
       d.setValue(data.language || "auto").onChange(async (v) => {
@@ -15591,7 +15873,7 @@ var WorkspaceMgrSettingTab = class extends import_obsidian15.PluginSettingTab {
 
 // src/main.ts
 var STATUS_BAR_UPDATE_DELAY_MS = 100;
-var WorkspaceMgrPlugin = class extends import_obsidian16.Plugin {
+var WorkspaceMgrPlugin = class extends import_obsidian18.Plugin {
   constructor() {
     super(...arguments);
     this.menuBarAdapter = null;
@@ -15617,7 +15899,7 @@ var WorkspaceMgrPlugin = class extends import_obsidian16.Plugin {
     this.frontmatterCtl = new FrontmatterController(this.frontmatterDeps());
     this.persistence.app = this.app;
     this.persistence.manifest = { id: this.manifest.id, dir: this.manifest.dir || "" };
-    this.persistence.platform = import_obsidian16.Platform;
+    this.persistence.platform = import_obsidian18.Platform;
     const savedData = await this.loadData() || {};
     this.data = await this.persistence.buildInitialData(savedData);
     this.session.app = this.app;
@@ -15625,12 +15907,12 @@ var WorkspaceMgrPlugin = class extends import_obsidian16.Plugin {
     this.persistence.data = this.data;
     this.frontmatterCtl.app = this.app;
     this.frontmatterCtl.data = this.data;
-    if (import_obsidian16.Platform.isDesktopApp) this.windowAdapter = createWindowAdapter();
-    if (!import_obsidian16.Platform.isPhone) {
+    if (import_obsidian18.Platform.isDesktopApp) this.windowAdapter = createWindowAdapter();
+    if (!import_obsidian18.Platform.isPhone) {
       const ribbonAdapter = createRibbonAdapter(this.app);
       if (ribbonAdapter) {
         this.ribbonLockCtl = new RibbonLockController(this.session, ribbonAdapter, (m, t) => {
-          new import_obsidian16.Notice(m, t);
+          new import_obsidian18.Notice(m, t);
         });
       }
     }
@@ -15733,9 +16015,9 @@ var WorkspaceMgrPlugin = class extends import_obsidian16.Plugin {
       addCommand: (cmd) => this.addCommand(cmd),
       removeCommand: (id2) => this.removeCommand(id2),
       notify: (m) => {
-        new import_obsidian16.Notice(m);
+        new import_obsidian18.Notice(m);
       },
-      showTimedNotice: (m, durationMs) => new import_obsidian16.Notice(m, durationMs),
+      showTimedNotice: (m, durationMs) => new import_obsidian18.Notice(m, durationMs),
       // Confine layout internals to the adapter. While the ribbon is locked,
       // every layout read (so every save) and every layout load carries the
       // pinned ribbon instead of whatever snapshot it held.
@@ -15760,7 +16042,7 @@ var WorkspaceMgrPlugin = class extends import_obsidian16.Plugin {
       clearVersionHistoryEntries: () => this.session.clearVersionHistoryEntries(),
       resetSessionsToDefault: () => this.session.resetSessionsToDefault(),
       notify: (m) => {
-        new import_obsidian16.Notice(m);
+        new import_obsidian18.Notice(m);
       },
       saveSettings: () => this.saveData(this.persistence.buildDataJsonPayload())
     };
@@ -15829,7 +16111,7 @@ var WorkspaceMgrPlugin = class extends import_obsidian16.Plugin {
     );
   }
   updateMacMenuBar() {
-    const shouldShow = !!this.data.macMenuBarEnabled && import_obsidian16.Platform.isMacOS && import_obsidian16.Platform.isDesktopApp;
+    const shouldShow = !!this.data.macMenuBarEnabled && import_obsidian18.Platform.isMacOS && import_obsidian18.Platform.isDesktopApp;
     if (!shouldShow) {
       if (this.menuBarAdapter) {
         this.menuBarAdapter.destroy();
@@ -15889,17 +16171,7 @@ var WorkspaceMgrPlugin = class extends import_obsidian16.Plugin {
       name: L2.cmdSaveCurrentNoteNameAsSession,
       callback: () => void this.saveCurrentNoteNameAsSession()
     });
-    this.addCommand({
-      id: "export-workspace",
-      name: L2.cmdExportWorkspace,
-      checkCallback: (checking) => {
-        const session = this.session.getActiveSession();
-        if (!session) return false;
-        if (!checking) void this.exportWorkspace(session.id);
-        return true;
-      }
-    });
-    this.addCommand({ id: "import-workspace", name: L2.cmdImportWorkspace, callback: () => this.importWorkspace() });
+    this.addCommand({ id: "import-export", name: L2.importExport, callback: () => this.openImportExport() });
     this.addCommand({ id: "reload-session", name: L2.cmdReloadCurrentWithoutSaving, callback: () => void this.session.reloadCurrentSessionWithoutSaving() });
     this.addCommand({ id: "quick-restore-history", name: L2.historyRestore, callback: () => void this.session.quickRestoreLatestHistory() });
     this.addCommand({ id: "toggle-auto-save", name: L2.cmdToggleAutoSave, callback: () => void this.session.toggleAutoSaveOnSwitch({ notify: true }) });
@@ -15970,11 +16242,11 @@ var WorkspaceMgrPlugin = class extends import_obsidian16.Plugin {
     const bounds = this.windowAdapter ? this.windowAdapter.captureBounds() : null;
     if (!session) return Promise.resolve(false);
     if (!bounds) {
-      new import_obsidian16.Notice(L.windowSizeUnavailable);
+      new import_obsidian18.Notice(L.windowSizeUnavailable);
       return Promise.resolve(false);
     }
     return this.session.pinWindowBounds(sessionId, bounds).then((ok) => {
-      if (ok) new import_obsidian16.Notice(L.windowSizePinned(session.name, bounds.width, bounds.height));
+      if (ok) new import_obsidian18.Notice(L.windowSizePinned(session.name, bounds.width, bounds.height));
       return ok;
     });
   }
@@ -15982,7 +16254,7 @@ var WorkspaceMgrPlugin = class extends import_obsidian16.Plugin {
     const session = this.data.sessions[sessionId];
     if (!session) return Promise.resolve(false);
     return this.session.clearWindowBounds(sessionId).then((ok) => {
-      if (ok) new import_obsidian16.Notice(L.windowSizeCleared(session.name));
+      if (ok) new import_obsidian18.Notice(L.windowSizeCleared(session.name));
       return ok;
     });
   }
@@ -15994,13 +16266,13 @@ var WorkspaceMgrPlugin = class extends import_obsidian16.Plugin {
     if (!this.ribbonLockCtl) return Promise.resolve(false);
     const wasLocked = this.session.isRibbonLocked();
     return this.ribbonLockCtl.lockFromCurrent().then((ok) => {
-      if (ok) new import_obsidian16.Notice(wasLocked ? L.ribbonLockUpdated : L.ribbonLockLocked);
+      if (ok) new import_obsidian18.Notice(wasLocked ? L.ribbonLockUpdated : L.ribbonLockLocked);
       return ok;
     });
   }
   unlockRibbon() {
     return this.session.unlockRibbon().then((ok) => {
-      if (ok) new import_obsidian16.Notice(L.ribbonLockUnlocked);
+      if (ok) new import_obsidian18.Notice(L.ribbonLockUnlocked);
       return ok;
     });
   }
@@ -16122,36 +16394,79 @@ var WorkspaceMgrPlugin = class extends import_obsidian16.Plugin {
   saveCurrentNoteNameAsSession() {
     return this.frontmatterCtl.saveCurrentNoteNameAsSession();
   }
+  // ------------------------------------------------------------------
+  // Import-Export popup and its four actions
+  // ------------------------------------------------------------------
+  openImportExport(options) {
+    new ImportExportModal(this.app, this, options).open();
+  }
+  getAllSessions() {
+    return this.session.getOrderedSessionsUnfiltered();
+  }
   /** Save one workspace (its last saved layout) to a file the user chooses. */
   async exportWorkspace(sessionId) {
     var _a;
+    const L2 = L;
     const name = ((_a = this.data.sessions[sessionId]) == null ? void 0 : _a.name) || "";
     const file = this.session.exportSession(sessionId);
     if (!file) {
-      new import_obsidian16.Notice(L.workspaceExportEmpty(name));
+      new import_obsidian18.Notice(L2.workspaceExportEmpty(name));
       return;
     }
+    await this.saveExport(file, (path) => L2.workspaceExported(name, path), L2.workspaceExportFailed(name));
+  }
+  /** Save every workspace, group and setting to a file the user chooses. */
+  async exportSettings() {
+    const L2 = L;
+    await this.saveExport(this.session.exportSettings(this.app.vault.getName()), L2.settingsExported, L2.settingsExportFailed);
+  }
+  async saveExport(file, savedMessage, failedMessage) {
     try {
       const path = await saveExportFile(this.app, file.fileName, file.content);
-      if (path) new import_obsidian16.Notice(L.workspaceExported(name, path));
+      if (path) new import_obsidian18.Notice(savedMessage(path));
     } catch (error) {
       console.error("[workspace-mgr] export failed", error);
-      new import_obsidian16.Notice(L.workspaceExportFailed(name));
+      new import_obsidian18.Notice(failedMessage);
     }
   }
   /** Add a workspace from an export file the user picks; does not switch to it. */
   importWorkspace(onImported) {
     pickImportFile(async (file) => {
       const name = await this.session.importSession(await file.text());
-      new import_obsidian16.Notice(name === null ? L.workspaceImportInvalid(file.name) : L.workspaceImported(name));
+      new import_obsidian18.Notice(name === null ? L.workspaceImportInvalid(file.name) : L.workspaceImported(name));
       if (name !== null) onImported == null ? void 0 : onImported();
+    });
+  }
+  /** Merge in, or replace everything with, a settings file the user picks. */
+  importSettings(onImported) {
+    pickImportFile(async (file) => {
+      const imported = parseSettingsFile(await file.text());
+      if (!imported) {
+        new import_obsidian18.Notice(L.settingsImportInvalid(file.name));
+        return;
+      }
+      const merge = async () => {
+        new import_obsidian18.Notice(L.settingsMerged(await this.session.mergeSettings(imported)));
+        onImported == null ? void 0 : onImported();
+      };
+      const replace = async () => {
+        var _a;
+        if (!await this.session.replaceWithSettings(imported)) return;
+        this.applyStatusNameColor();
+        this.applyUnsavedHighlightColor();
+        (_a = this.ribbonLockCtl) == null ? void 0 : _a.noteExternalChange();
+        this.updateStatusBar();
+        new import_obsidian18.Notice(L.settingsReplaced(imported.sessionOrder.length));
+        onImported == null ? void 0 : onImported();
+      };
+      new ImportModeModal(this.app, file.name, imported.sessionOrder.length, () => void merge(), () => void replace()).open();
     });
   }
   /** Rename the active session via a prompt modal. */
   renameCurrentSession() {
     const session = this.session.getActiveSession();
     if (!session) {
-      new import_obsidian16.Notice(L.noSession);
+      new import_obsidian18.Notice(L.noSession);
       return;
     }
     renameSessionWithPrompt({ app: this.app, plugin: this, session });
@@ -16181,7 +16496,7 @@ var WorkspaceMgrPlugin = class extends import_obsidian16.Plugin {
    * session, so the status bar names it.
    */
   openSaveCurrentLayoutMenu(event) {
-    const menu = new import_obsidian16.Menu();
+    const menu = new import_obsidian18.Menu();
     const count = addGroupedSessionItems(menu, this, {
       excludeId: this.data.activeSessionId,
       icon: "save",
@@ -16213,7 +16528,7 @@ var WorkspaceMgrPlugin = class extends import_obsidian16.Plugin {
   deleteCurrentSession() {
     const session = this.session.getActiveSession();
     if (!session) {
-      new import_obsidian16.Notice(L.noSession);
+      new import_obsidian18.Notice(L.noSession);
       return;
     }
     void deleteSessionWithPrompt({ app: this.app, plugin: this, session, isActive: true, forceConfirm: true });

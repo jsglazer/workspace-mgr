@@ -1,10 +1,9 @@
-// Saving and picking workspace export files. On desktop, Electron's save dialog
+// Saving and picking export files. On desktop, Electron's save dialog
 // is reached through @electron/remote (the same undocumented route as the window
 // and menu-bar adapters); where that is unavailable (mobile), the file is written
 // to the vault root instead. Picking uses a plain file input, which works on
 // every platform.
 import type { App } from 'obsidian';
-import { WORKSPACE_FILE_SUFFIX } from '../core/workspace-file';
 
 type SaveDialog = (options: {
     defaultPath: string;
@@ -38,9 +37,11 @@ export async function saveExportFile(app: App, fileName: string, content: string
         await fs.promises.writeFile(result.filePath, content);
         return result.filePath;
     }
-    const base = fileName.slice(0, -WORKSPACE_FILE_SUFFIX.length);
+    // The number goes before the whole ".workspace.json" style suffix.
+    const suffix = /\.[^.]+\.json$/.exec(fileName)?.[0] || '';
+    const base = fileName.slice(0, fileName.length - suffix.length);
     let path = fileName;
-    for (let n = 2; await app.vault.adapter.exists(path); n++) path = `${base} (${n})${WORKSPACE_FILE_SUFFIX}`;
+    for (let n = 2; await app.vault.adapter.exists(path); n++) path = `${base} (${n})${suffix}`;
     await app.vault.adapter.write(path, content);
     return path;
 }

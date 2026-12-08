@@ -2,7 +2,7 @@
 // active session, and loading/comparing layouts. SessionService is one object
 // built up in layers, one file per concern:
 //   SessionCore -> SessionHistory -> SessionGroups -> SessionSettings
-//   -> SessionStore -> SessionService
+//   -> SessionStore -> SessionTransfer -> SessionService
 // None of them import `obsidian`.
 import * as i18n from '../../i18n';
 import * as layoutUtils from '../layout-utils';

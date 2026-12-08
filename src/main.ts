@@ -15,6 +15,7 @@ import {
     UNSAVED_COLOR_VAR,
     menuBarNameColorValue,
 } from './core/css';
+import { parseSettingsFile } from './core/settings-file';
 import { createLayoutAdapter, type LayoutAdapter } from './adapter/layout-adapter';
 import { createMenuBarAdapter, type MenuBarAdapter } from './adapter/menubar-adapter';
 import { createWindowAdapter, type WindowAdapter } from './adapter/window-adapter';
@@ -24,7 +25,15 @@ import { RibbonLockController } from './ribbon-lock-controller';
 import { renderStatusBar } from './session-statusbar';
 import { setupStatusBar } from './statusbar-controller';
 import { WorkspaceMgrSettingTab, type SettingsHost } from './settings-tab';
-import { RenameModal, UnsavedSwitchModal, ConfirmModal, SessionManagerModal } from './modals';
+import {
+    RenameModal,
+    UnsavedSwitchModal,
+    ConfirmModal,
+    SessionManagerModal,
+    ImportExportModal,
+    ImportModeModal,
+    type ImportExportOptions,
+} from './modals';
 import { renameSessionWithPrompt, deleteSessionWithPrompt } from './session-list-actions';
 import { addGroupedSessionItems, openWorkspaceMenu } from './workspace-menu';
 import type { Group, Layout, Session, SessionData } from './core/types';
@@ -378,17 +387,7 @@ export default class WorkspaceMgrPlugin extends Plugin implements SettingsHost {
             name: L.cmdSaveCurrentNoteNameAsSession,
             callback: () => void this.saveCurrentNoteNameAsSession(),
         });
-        this.addCommand({
-            id: 'export-workspace',
-            name: L.cmdExportWorkspace,
-            checkCallback: (checking) => {
-                const session = this.session.getActiveSession();
-                if (!session) return false;
-                if (!checking) void this.exportWorkspace(session.id);
-                return true;
-            },
-        });
-        this.addCommand({ id: 'import-workspace', name: L.cmdImportWorkspace, callback: () => this.importWorkspace() });
+        this.addCommand({ id: 'import-export', name: L.importExport, callback: () => this.openImportExport() });
         this.addCommand({ id: 'reload-session', name: L.cmdReloadCurrentWithoutSaving, callback: () => void this.session.reloadCurrentSessionWithoutSaving() });
         this.addCommand({ id: 'quick-restore-history', name: L.historyRestore, callback: () => void this.session.quickRestoreLatestHistory() });
         this.addCommand({ id: 'toggle-auto-save', name: L.cmdToggleAutoSave, callback: () => void this.session.toggleAutoSaveOnSwitch({ notify: true }) });
@@ -623,20 +622,46 @@ export default class WorkspaceMgrPlugin extends Plugin implements SettingsHost {
         return this.frontmatterCtl.saveCurrentNoteNameAsSession();
     }
 
+    // ------------------------------------------------------------------
+    // Import-Export popup and its four actions
+    // ------------------------------------------------------------------
+    openImportExport(options?: ImportExportOptions): void {
+        new ImportExportModal(this.app, this, options).open();
+    }
+
+    getAllSessions(): Session[] {
+        return this.session.getOrderedSessionsUnfiltered();
+    }
+
     /** Save one workspace (its last saved layout) to a file the user chooses. */
     async exportWorkspace(sessionId: string): Promise<void> {
+        const L = i18n.L;
         const name = this.data.sessions[sessionId]?.name || '';
         const file = this.session.exportSession(sessionId);
         if (!file) {
-            new Notice(i18n.L.workspaceExportEmpty(name));
+            new Notice(L.workspaceExportEmpty(name));
             return;
         }
+        await this.saveExport(file, (path) => L.workspaceExported(name, path), L.workspaceExportFailed(name));
+    }
+
+    /** Save every workspace, group and setting to a file the user chooses. */
+    async exportSettings(): Promise<void> {
+        const L = i18n.L;
+        await this.saveExport(this.session.exportSettings(this.app.vault.getName()), L.settingsExported, L.settingsExportFailed);
+    }
+
+    private async saveExport(
+        file: { fileName: string; content: string },
+        savedMessage: (path: string) => string,
+        failedMessage: string,
+    ): Promise<void> {
         try {
             const path = await saveExportFile(this.app, file.fileName, file.content);
-            if (path) new Notice(i18n.L.workspaceExported(name, path));
+            if (path) new Notice(savedMessage(path));
         } catch (error) {
             console.error('[workspace-mgr] export failed', error);
-            new Notice(i18n.L.workspaceExportFailed(name));
+            new Notice(failedMessage);
         }
     }
 
@@ -646,6 +671,31 @@ export default class WorkspaceMgrPlugin extends Plugin implements SettingsHost {
             const name = await this.session.importSession(await file.text());
             new Notice(name === null ? i18n.L.workspaceImportInvalid(file.name) : i18n.L.workspaceImported(name));
             if (name !== null) onImported?.();
+        });
+    }
+
+    /** Merge in, or replace everything with, a settings file the user picks. */
+    importSettings(onImported?: () => void): void {
+        pickImportFile(async (file) => {
+            const imported = parseSettingsFile(await file.text());
+            if (!imported) {
+                new Notice(i18n.L.settingsImportInvalid(file.name));
+                return;
+            }
+            const merge = async (): Promise<void> => {
+                new Notice(i18n.L.settingsMerged(await this.session.mergeSettings(imported)));
+                onImported?.();
+            };
+            const replace = async (): Promise<void> => {
+                if (!(await this.session.replaceWithSettings(imported))) return;
+                this.applyStatusNameColor();
+                this.applyUnsavedHighlightColor();
+                this.ribbonLockCtl?.noteExternalChange();
+                this.updateStatusBar();
+                new Notice(i18n.L.settingsReplaced(imported.sessionOrder.length));
+                onImported?.();
+            };
+            new ImportModeModal(this.app, file.name, imported.sessionOrder.length, () => void merge(), () => void replace()).open();
         });
     }
 

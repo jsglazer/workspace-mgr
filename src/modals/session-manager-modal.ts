@@ -5,6 +5,7 @@ import { renameSessionWithPrompt, deleteSessionWithPrompt } from '../session-lis
 import RenameModal from './rename-modal';
 import ConfirmModal from './confirm-modal';
 import formatRelativeTime from './format-relative-time';
+import type { ImportExportOptions } from './import-export-modal';
 import type { Group, Session } from '../core/types';
 
 interface ManagerPlugin {
@@ -26,7 +27,7 @@ interface ManagerPlugin {
     createSessionValidated(name: string): Promise<{ created: boolean }>;
     addSessionToGroup(sessionId: string, groupId: string): Promise<boolean>;
     removeSessionFromGroup(sessionId: string, groupId: string): Promise<boolean>;
-    importWorkspace(onImported?: () => void): void;
+    openImportExport(options?: ImportExportOptions): void;
     updateStatusBar(): void;
 }
 
@@ -92,8 +93,8 @@ export default class SessionManagerModal extends Modal {
         });
 
         const toolbar = contentEl.createDiv({ cls: 'wsmgr-manager-groups-toolbar' });
-        const importBtn = toolbar.createEl('button', { text: L.cmdImportWorkspace, cls: 'wsmgr-manager-group-add' });
-        importBtn.addEventListener('click', () => this.plugin.importWorkspace(() => this.renderList()));
+        const importExportBtn = toolbar.createEl('button', { text: L.importExport, cls: 'wsmgr-manager-group-add' });
+        importExportBtn.addEventListener('click', () => this.plugin.openImportExport({ onImported: () => this.renderList() }));
         if (this.plugin.isGroupFeatureEnabled()) {
             const addGroupBtn = toolbar.createEl('button', { text: L.groupCreateNew, cls: 'wsmgr-manager-group-add' });
             addGroupBtn.addEventListener('click', () => {
